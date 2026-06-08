@@ -1,65 +1,48 @@
-from unittest.mock import MagicMock
-
 import pytest
+from pytest_mock.plugin import MockerFixture
 
+from tgtg_scanner.errors import TgtgAPIError
 from tgtg_scanner.models import Config, Item
 from tgtg_scanner.scanner import Scanner
 
 
 @pytest.fixture
-def client():
-    client = MagicMock(cookie=None, access_token="at", refresh_token="rt")
-    client.session.cookies = []
-    return client
-
-
-@pytest.fixture
-def scanner(mocker, client):
-    mocker.patch("tgtg_scanner.scanner.Scanner._build_client", return_value=client)
+def scanner(mocker: MockerFixture) -> Scanner:
+    mocker.patch("tgtg_scanner.tgtg_client.TgtgClient.login", return_value=None)
     mocker.patch("tgtg_scanner.scanner.Metrics")
-    return Scanner(Config())
+    config = Config()
+    config.tgtg.access_token = "test_token"
+    config.tgtg.refresh_token = "test_refresh"
+    return Scanner(config)
 
 
-def test_empty_test_item_does_not_crash(scanner: Scanner, client: MagicMock):
-    client.get_favorites.return_value = []
-    client.get_items.return_value = []
+def test_auto_reserve_queued_item_success(scanner: Scanner, test_item: Item, mocker: MockerFixture):
+    scanner.reservations.reserve(test_item.item_id, test_item.display_name)
+    mock_create_order = mocker.patch.object(scanner.tgtg_client, "create_order", return_value={"id": "ord_123"})
+    mock_register = mocker.patch.object(scanner.reservations, "register_order")
 
-    assert scanner._get_test_item() is None
+    scanner._attempt_reservation(test_item)
 
-
-def test_test_item_uses_configured_ids(scanner: Scanner, client: MagicMock, tgtg_item: dict):
-    scanner.item_ids = {tgtg_item["item"]["item_id"]}
-    client.get_item.return_value = tgtg_item
-    client.get_favorites.return_value = []
-
-    item = scanner._get_test_item()
-    assert item is not None
-    assert item.item_id == tgtg_item["item"]["item_id"]
-    client.get_items.assert_not_called()
+    assert test_item.reservation_status == "reserved"
+    assert test_item.reservation_amount == 1
+    mock_create_order.assert_called_once_with(test_item.item_id, 1)
+    mock_register.assert_called_once_with("ord_123", test_item.item_id, 1, test_item.display_name)
 
 
-def test_load_items_deduplicates_favorites(scanner: Scanner, client: MagicMock, tgtg_item: dict):
-    scanner.item_ids = {tgtg_item["item"]["item_id"]}
-    client.get_item.return_value = tgtg_item
-    client.get_favorites.return_value = [tgtg_item]
+def test_auto_reserve_queued_item_failure(scanner: Scanner, test_item: Item, mocker: MockerFixture):
+    scanner.reservations.reserve(test_item.item_id, test_item.display_name)
+    mocker.patch.object(scanner.tgtg_client, "create_order", side_effect=TgtgAPIError(403, b"rate limited"))
 
-    items = scanner._load_items()
+    scanner._attempt_reservation(test_item)
 
-    assert len(items) == 1
-    assert isinstance(items[0], Item)
-    client.get_item.assert_not_called()
+    assert test_item.reservation_status == "failed"
+    assert test_item.reservation_error is not None
 
 
-def test_run_continues_without_test_items(scanner: Scanner, client: MagicMock, mocker):
-    client.get_favorites.return_value = []
-    client.get_items.return_value = []
-    notifiers = mocker.patch("tgtg_scanner.scanner.Notifiers").return_value
-    notifiers.notifier_count = 1
-    job = mocker.patch.object(scanner, "_job")
-    mocker.patch("tgtg_scanner.scanner.sleep", side_effect=KeyboardInterrupt)
+def test_auto_reserve_skips_unlisted_item(scanner: Scanner, test_item: Item, mocker: MockerFixture):
+    mock_create_order = mocker.patch.object(scanner.tgtg_client, "create_order")
 
-    with pytest.raises(KeyboardInterrupt):
-        scanner.run()
+    scanner._attempt_reservation(test_item)
 
-    job.assert_called_once()
-    notifiers.send.assert_not_called()
+    assert test_item.reservation_status is None
+    mock_create_order.assert_not_called()

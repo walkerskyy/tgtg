@@ -61,6 +61,10 @@ responses = "^0.26.3"
 ruff = "^0.17.6"
 types-requests = "^2.33.0.20261030"
 
+
+[tool.poetry.group.dev.dependencies]
+pytest-mock = "^3.15.1"
+
 [tool.pytest.ini_options]
 markers = [
   "tgtg_api: test directly calls the tgtg API (deselect with '-m \"not tgtg_api\"')",
