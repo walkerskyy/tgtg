@@ -319,7 +319,7 @@ class Telegram(Notifier):
     async def _cancel_orders_menu(self, update: Update, _) -> None:
         if update.message is None:
             return
-        self.reservations.update_active_orders()
+        self.reservations.process_active_orders()
         buttons = [
             [InlineKeyboardButton(order.display_name, callback_data=order)] for order in self.reservations.active_orders.values()
         ]
