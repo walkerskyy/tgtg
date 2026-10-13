@@ -143,17 +143,6 @@ class TgtgClient(_UpstreamTgtgClient):
         super()._get_user_agent()
         return _USER_AGENT_TEMPLATE.format(version=self.version)
 
-    def _post(self, url: str, **kwargs) -> Response:
-        response = super()._post(url, **kwargs)
-        # A host-only config cookie and a server-issued Domain cookie can both
-        # match the API host. Keep only the cookie issued by the latest response.
-        for cookie in response.cookies:
-            if cookie.name == "datadome":
-                for stored in list(self.session.cookies):
-                    if stored.name == "datadome" and (stored.domain, stored.path) != (cookie.domain, cookie.path):
-                        self.session.cookies.clear(stored.domain, stored.path, stored.name)
-        return response
-
     def login(self) -> None:
         try:
             super().login()
@@ -177,6 +166,13 @@ class TgtgClient(_UpstreamTgtgClient):
         """
         # Upstream _post: ensure SDK cookie, POST, on 403 clear + retry once
         response = super()._post(url, **kwargs)
+        # A host-only config cookie and a server-issued Domain cookie can both
+        # match the API host. Keep only the cookie issued by the latest response.
+        for cookie in response.cookies:
+            if cookie.name == "datadome":
+                for stored in list(self.session.cookies):
+                    if stored.name == "datadome" and (stored.domain, stored.path) != (cookie.domain, cookie.path):
+                        self.session.cookies.clear(stored.domain, stored.path, stored.name)
         if response.status_code != 403:
             return response
 

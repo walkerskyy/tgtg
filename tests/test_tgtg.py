@@ -284,7 +284,7 @@ def test_get_payment_methods():
     client.login = lambda: None  # type: ignore[method-assign]
     result = client.get_payment_methods()
     assert result["consumer_saved_psp_payment_methods"][0]["identifier"] == "1111"
-    assert responses.calls[1].request.body in (None, "", b"")
+    assert responses.calls[0].request.body in (None, "", b"")
 
 
 @responses.activate
@@ -305,7 +305,7 @@ def test_get_payment_methods_for_item():
     )
     client.login = lambda: None  # type: ignore[method-assign]
     assert client.get_payment_methods("123") == {"payment_methods": []}
-    body = json.loads(responses.calls[1].request.body)
+    body = json.loads(responses.calls[0].request.body)
     # exact request SupportedPaymentProviderConstant builds in APK 26.10.0
     assert body == {
         "supported_types": [
@@ -516,4 +516,4 @@ def test_get_order_detail():
         "id": "o7",
         "total_price": {"currency": "AUD", "decimals": 2, "minor_units": 850},
     }
-    assert responses.calls[1].request.method == "POST"
+    assert responses.calls[0].request.method == "POST"
