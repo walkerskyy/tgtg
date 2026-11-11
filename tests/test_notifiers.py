@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import platform
 from queue import Queue
 from time import sleep
@@ -734,3 +735,109 @@ def test_captcha_tracking_survives_retry_recursion():
     asyncio.run(telegram._send_captcha_payload(CaptchaChallengeAlert(CAPTCHA_URL)))
 
     assert telegram.captcha_exchange.message_ids == {777}
+
+
+def _captcha_reply_setup(
+    text: str,
+    reply_to_id: int = 555,
+    chat_id: int = 123456,
+    bot_id: int = 777,
+    reply_from_id: int | None = None,
+):
+    telegram = object.__new__(Telegram)
+    telegram.chat_ids = ["123456"]
+    telegram.captcha_exchange = CaptchaExchange()
+    telegram.captcha_exchange.should_alert(CAPTCHA_URL)
+    telegram.captcha_exchange.record_message_id(555)
+    update = MagicMock()
+    update.message.chat.id = chat_id
+    update.effective_chat.id = chat_id
+    update.message.text = text
+    update.message.reply_text = AsyncMock()
+    update.message.reply_to_message.message_id = reply_to_id
+    update.message.reply_to_message.from_user.id = reply_from_id if reply_from_id is not None else bot_id
+    context = MagicMock()
+    context.bot.id = bot_id
+    return telegram, update, context
+
+
+def test_captcha_reply_wrapped_cookie_queued():
+    telegram, update, context = _captcha_reply_setup("datadome=cookie123; Path=/")
+
+    asyncio.run(telegram._captcha_reply_handler(update, context))
+
+    assert telegram.captcha_exchange.take_cookie() == "cookie123"
+    update.message.reply_text.assert_called_once_with("Checking the datadome cookie...")
+
+
+def test_captcha_reply_bare_cookie_queued():
+    telegram, update, context = _captcha_reply_setup("cookie123")
+
+    asyncio.run(telegram._captcha_reply_handler(update, context))
+
+    assert telegram.captcha_exchange.take_cookie() == "cookie123"
+
+
+def test_captcha_reply_invalid_value_rejected():
+    telegram, update, context = _captcha_reply_setup("bad\x00cookie")
+
+    asyncio.run(telegram._captcha_reply_handler(update, context))
+
+    assert telegram.captcha_exchange.take_cookie() is None
+    text = update.message.reply_text.call_args[0][0]
+    assert "datadome cookie value" in text
+    update.message.reply_text.assert_called_once()
+
+
+def test_captcha_reply_ignores_untracked_message():
+    telegram, update, context = _captcha_reply_setup("cookie123", reply_to_id=999)
+
+    asyncio.run(telegram._captcha_reply_handler(update, context))
+
+    assert telegram.captcha_exchange.take_cookie() is None
+    update.message.reply_text.assert_not_called()
+
+
+def test_captcha_reply_ignores_foreign_bot_message():
+    telegram, update, context = _captcha_reply_setup("cookie123", reply_from_id=888, bot_id=777)
+
+    asyncio.run(telegram._captcha_reply_handler(update, context))
+
+    assert telegram.captcha_exchange.take_cookie() is None
+    update.message.reply_text.assert_not_called()
+
+
+def test_captcha_reply_ignores_unauthorized_chat():
+    telegram, update, context = _captcha_reply_setup("cookie123", chat_id=999)
+
+    asyncio.run(telegram._captcha_reply_handler(update, context))
+
+    assert telegram.captcha_exchange.take_cookie() is None
+    update.message.reply_text.assert_not_called()
+
+
+def test_captcha_reply_ignores_without_active_alert():
+    telegram, update, context = _captcha_reply_setup("cookie123")
+    telegram.captcha_exchange.clear()
+
+    asyncio.run(telegram._captcha_reply_handler(update, context))
+
+    assert telegram.captcha_exchange.take_cookie() is None
+    update.message.reply_text.assert_not_called()
+
+
+def test_captcha_reply_never_logs_cookie(caplog):
+    telegram, update, context = _captcha_reply_setup("s3cretcookie")
+
+    with caplog.at_level(logging.DEBUG, logger="tgtg"):
+        asyncio.run(telegram._captcha_reply_handler(update, context))
+
+    assert "s3cretcookie" not in caplog.text
+
+
+def test_captcha_reply_handler_registered_after_url_handler():
+    telegram = object.__new__(Telegram)
+    callbacks = [getattr(handler, "callback", None) for handler in telegram._handlers]
+
+    assert telegram._captcha_reply_handler in callbacks
+    assert callbacks.index(telegram._captcha_reply_handler) > callbacks.index(telegram._url_handler)

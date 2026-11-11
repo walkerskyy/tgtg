@@ -34,6 +34,8 @@ from tgtg_scanner.captcha import (
     CaptchaChallengeAlert,
     CaptchaExchange,
     CaptchaStatusAck,
+    _is_plausible_datadome,
+    normalize_datadome_value,
 )
 from tgtg_scanner.errors import MaskConfigurationError, TelegramConfigurationError
 from tgtg_scanner.models import Config, Favorites, Item, Reservations
@@ -149,6 +151,7 @@ class Telegram(Notifier):
                 filters.Regex(r"^https:\/\/share\.toogoodtogo\.com\/item\/(\d+)\/?"),
                 self._url_handler,
             ),
+            MessageHandler(filters.REPLY & filters.TEXT, self._captcha_reply_handler),
             CallbackQueryHandler(self._callback_query_handler),
         ]
 
@@ -572,6 +575,29 @@ class Telegram(Notifier):
             )
 
     @_private
+    async def _captcha_reply_handler(self, update: Update, context: CallbackContext) -> None:
+        """Accept a pasted datadome cookie as a reply to a tracked captcha alert message."""
+        if self.captcha_exchange is None or not self.captcha_exchange.has_active_alert():
+            return
+        reply = update.message.reply_to_message
+        if (
+            reply is None
+            or reply.from_user is None
+            or reply.from_user.id != context.bot.id
+            or reply.message_id not in self.captcha_exchange.message_ids
+        ):
+            return
+        value = normalize_datadome_value(update.message.text or "")
+        if value is None or not _is_plausible_datadome(value):
+            await update.message.reply_text(
+                "That doesn't look like a datadome cookie value - "
+                "copy the 'datadome' cookie from the solved captcha page and reply again."
+            )
+            return
+        self.captcha_exchange.offer_cookie(value)
+        log.debug("Received datadome cookie from Telegram reply")
+        await update.message.reply_text("Checking the datadome cookie...")
+
     async def _callback_query_handler(self, update: Update, _) -> None:
         if update.callback_query is None:
             return
