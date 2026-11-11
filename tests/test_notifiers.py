@@ -626,6 +626,7 @@ def _captcha_telegram() -> Telegram:
     telegram.queue = Queue()
     telegram.chat_ids = ["123456"]
     telegram.retries = 0
+    telegram.enabled = True
     telegram.captcha_exchange = CaptchaExchange()
     telegram.application = MagicMock()
     sent = MagicMock()
@@ -665,6 +666,8 @@ def test_captcha_challenge_payload_sends_button_and_tracks_message_id():
     assert kwargs["reply_markup"].inline_keyboard[0][0].url == CAPTCHA_URL
     assert "captcha" in kwargs["text"]
     assert "reply to this message" in kwargs["text"]
+    assert "\\-" in kwargs["text"]  # "detected - open" hyphen escaped
+    assert "\\(" in kwargs["text"]  # "(DevTools" paren escaped
     assert telegram.captcha_exchange.message_ids == {555}
 
 
@@ -696,3 +699,38 @@ def test_captcha_payload_sends_without_exchange_configured():
     asyncio.run(telegram._send_captcha_payload(CaptchaChallengeAlert(CAPTCHA_URL)))
 
     telegram.application.bot.send_message.assert_called_once()
+
+
+def test_send_captcha_alert_ignored_when_disabled():
+    telegram = _captcha_telegram()
+    telegram.enabled = False
+
+    telegram.send_captcha_alert(CAPTCHA_URL)
+
+    assert telegram.queue.empty()
+
+
+def test_captcha_tracking_records_each_chat_message_id():
+    telegram = _captcha_telegram()
+    telegram.chat_ids = ["1", "2"]
+    first, second = MagicMock(), MagicMock()
+    first.message_id = 555
+    second.message_id = 556
+    telegram.application.bot.send_message = AsyncMock(side_effect=[first, second])
+
+    asyncio.run(telegram._send_captcha_payload(CaptchaChallengeAlert(CAPTCHA_URL)))
+
+    assert telegram.captcha_exchange.message_ids == {555, 556}
+
+
+def test_captcha_tracking_survives_retry_recursion():
+    telegram = _captcha_telegram()
+    from telegram.error import TimedOut
+
+    sent = MagicMock()
+    sent.message_id = 777
+    telegram.application.bot.send_message = AsyncMock(side_effect=[TimedOut("timeout"), sent])
+
+    asyncio.run(telegram._send_captcha_payload(CaptchaChallengeAlert(CAPTCHA_URL)))
+
+    assert telegram.captcha_exchange.message_ids == {777}

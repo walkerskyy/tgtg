@@ -187,10 +187,14 @@ class Telegram(Notifier):
 
     def send_captcha_alert(self, url: str) -> None:
         """Queue a DataDome captcha challenge alert with a link button."""
+        if not self.enabled:
+            return
         self.queue.put(CaptchaChallengeAlert(url))  # type: ignore[arg-type]
 
     def send_captcha_status_ack(self, text: str, button_url: str | None = None) -> None:
         """Queue a captcha status message; button_url re-attaches the captcha link button."""
+        if not self.enabled:
+            return
         self.queue.put(CaptchaStatusAck(text, button_url=button_url))  # type: ignore[arg-type]
 
     def start(self) -> None:
