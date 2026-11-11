@@ -30,6 +30,11 @@ from telegram.ext import (
 from telegram.helpers import escape_markdown
 from telegram.warnings import PTBUserWarning
 
+from tgtg_scanner.captcha import (
+    CaptchaChallengeAlert,
+    CaptchaExchange,
+    CaptchaStatusAck,
+)
 from tgtg_scanner.errors import MaskConfigurationError, TelegramConfigurationError
 from tgtg_scanner.models import Config, Favorites, Item, Reservations
 from tgtg_scanner.models.favorites import AddFavoriteRequest, RemoveFavoriteRequest
@@ -82,6 +87,7 @@ class Telegram(Notifier):
         self.cron = config.telegram.cron
         self.mute: datetime.datetime | None = None
         self.retries = 0
+        self.captcha_exchange: CaptchaExchange | None = None
         if self.enabled:
             if not self.token or not self.body:
                 raise TelegramConfigurationError()
@@ -175,6 +181,18 @@ class Telegram(Notifier):
         await self.application.stop()
         await self.application.shutdown()
 
+    def attach_captcha_exchange(self, exchange: CaptchaExchange) -> None:
+        """Connect the scanner's captcha exchange for alert sending and cookie replies."""
+        self.captcha_exchange = exchange
+
+    def send_captcha_alert(self, url: str) -> None:
+        """Queue a DataDome captcha challenge alert with a link button."""
+        self.queue.put(CaptchaChallengeAlert(url))  # type: ignore[arg-type]
+
+    def send_captcha_status_ack(self, text: str, button_url: str | None = None) -> None:
+        """Queue a captcha status message; button_url re-attaches the captcha link button."""
+        self.queue.put(CaptchaStatusAck(text, button_url=button_url))  # type: ignore[arg-type]
+
     def start(self) -> None:
         if self.enabled and not self.chat_ids:
             asyncio.run(self._get_chat_id())
@@ -202,6 +220,9 @@ class Telegram(Notifier):
                     item = self.queue.get(block=False)
                     if item is None:
                         break
+                    if isinstance(item, (CaptchaChallengeAlert, CaptchaStatusAck)):
+                        await self._send_captcha_payload(item)
+                        continue
                     log.debug("Sending %s Notification", self.name)
                     await self._send(item)
                 except Empty:
@@ -287,7 +308,12 @@ class Telegram(Notifier):
         await self._send_message(message, image, reply_markup)
 
     async def _send_message(
-        self, message: str, image: bytes | None = None, reply_markup: InlineKeyboardMarkup | None = None
+        self,
+        message: str,
+        image: bytes | None = None,
+        reply_markup: InlineKeyboardMarkup | None = None,
+        *,
+        track_replies: bool = False,
     ) -> None:
         log.debug("%s message: %s", self.name, message)
         fmt = ParseMode.MARKDOWN_V2
@@ -297,13 +323,15 @@ class Telegram(Notifier):
                     # photo captions cannot carry inline keyboards reliably - text-only for challenges
                     await self.application.bot.send_photo(chat_id=chat_id, photo=image, caption=message, parse_mode=fmt)
                 else:
-                    await self.application.bot.send_message(
+                    sent = await self.application.bot.send_message(
                         chat_id=chat_id,
                         text=message,
                         parse_mode=fmt,
                         disable_web_page_preview=True,
                         reply_markup=reply_markup,
                     )
+                    if track_replies and self.captcha_exchange is not None and sent is not None and sent.message_id:
+                        self.captcha_exchange.record_message_id(sent.message_id)
                 self.retries = 0
             except BadRequest as err:
                 err_message = err.message
@@ -315,9 +343,26 @@ class Telegram(Notifier):
                 self.retries += 1
                 if self.retries > Telegram.MAX_RETRIES:
                     raise err
-                await self._send_message(message, image, reply_markup)
+                await self._send_message(message, image, reply_markup, track_replies=track_replies)
             except TelegramError as err:
                 log.error("Telegram Error: %s", err)
+
+    async def _send_captcha_payload(self, payload: CaptchaChallengeAlert | CaptchaStatusAck) -> None:
+        """Send a captcha alert or status ack; track replyable message ids in the exchange."""
+        track = True
+        if isinstance(payload, CaptchaChallengeAlert):
+            message = escape_markdown(
+                "DataDome captcha challenge detected - open the link, solve the captcha, then copy the "
+                "'datadome' cookie value (DevTools -> Application -> Cookies) and reply to this message with it.",
+                version=2,
+            )
+            button_url: str | None = payload.url
+        else:
+            message = escape_markdown(payload.text, version=2)
+            button_url = payload.button_url
+            track = button_url is not None
+        reply_markup = InlineKeyboardMarkup([[InlineKeyboardButton("Open captcha", url=button_url)]]) if button_url else None
+        await self._send_message(message, None, reply_markup, track_replies=track)
 
     def _is_my_chat(self, update: Update) -> bool:
         return update.effective_chat is not None and str(update.effective_chat.id) in self.chat_ids

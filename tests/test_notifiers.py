@@ -1,7 +1,9 @@
+import asyncio
 import json
 import platform
+from queue import Queue
 from time import sleep
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import responses
@@ -9,6 +11,7 @@ from pytest_mock.plugin import MockerFixture
 from telegram import InlineKeyboardMarkup
 from telegram.error import TimedOut
 
+from tgtg_scanner.captcha import CaptchaChallengeAlert, CaptchaExchange, CaptchaStatusAck
 from tgtg_scanner.errors import AppriseConfigurationError
 from tgtg_scanner.models import Config, Cron, Favorites, Item, Reservations
 from tgtg_scanner.notifiers import Notifier, Notifiers
@@ -612,3 +615,84 @@ def test_notifiers_get_unknown_class_returns_none(reservations: Reservations, fa
     notifiers = Notifiers(Config(), reservations, favorites)
 
     assert notifiers.get(_Unregistered) is None  # type: ignore[type-abstract]
+
+
+CAPTCHA_URL = "https://geo.captcha-delivery.com/interstitial/tg"
+
+
+def _captcha_telegram() -> Telegram:
+    """Bare Telegram instance wired for captcha payload tests (no network)."""
+    telegram = object.__new__(Telegram)
+    telegram.queue = Queue()
+    telegram.chat_ids = ["123456"]
+    telegram.retries = 0
+    telegram.captcha_exchange = CaptchaExchange()
+    telegram.application = MagicMock()
+    sent = MagicMock()
+    sent.message_id = 555
+    telegram.application.bot.send_message = AsyncMock(return_value=sent)
+    return telegram
+
+
+def test_send_captcha_alert_enqueues_payload():
+    telegram = _captcha_telegram()
+
+    telegram.send_captcha_alert(CAPTCHA_URL)
+
+    payload = telegram.queue.get_nowait()
+    assert isinstance(payload, CaptchaChallengeAlert)
+    assert payload.url == CAPTCHA_URL
+
+
+def test_send_captcha_status_ack_enqueues_payload():
+    telegram = _captcha_telegram()
+
+    telegram.send_captcha_status_ack("Cookie rejected", button_url=CAPTCHA_URL)
+
+    payload = telegram.queue.get_nowait()
+    assert isinstance(payload, CaptchaStatusAck)
+    assert payload.text == "Cookie rejected"
+    assert payload.button_url == CAPTCHA_URL
+
+
+def test_captcha_challenge_payload_sends_button_and_tracks_message_id():
+    telegram = _captcha_telegram()
+
+    asyncio.run(telegram._send_captcha_payload(CaptchaChallengeAlert(CAPTCHA_URL)))
+
+    kwargs = telegram.application.bot.send_message.call_args.kwargs
+    assert kwargs["chat_id"] == "123456"
+    assert kwargs["reply_markup"].inline_keyboard[0][0].url == CAPTCHA_URL
+    assert "captcha" in kwargs["text"]
+    assert "reply to this message" in kwargs["text"]
+    assert telegram.captcha_exchange.message_ids == {555}
+
+
+def test_captcha_status_ack_payload_without_button_not_tracked():
+    telegram = _captcha_telegram()
+
+    asyncio.run(telegram._send_captcha_payload(CaptchaStatusAck("Datadome recovered - scanning resumes")))
+
+    kwargs = telegram.application.bot.send_message.call_args.kwargs
+    assert kwargs["reply_markup"] is None
+    assert "Datadome recovered" in kwargs["text"]
+    assert telegram.captcha_exchange.message_ids == set()
+
+
+def test_captcha_status_ack_payload_with_button_tracked():
+    telegram = _captcha_telegram()
+
+    asyncio.run(telegram._send_captcha_payload(CaptchaStatusAck("Cookie rejected", button_url=CAPTCHA_URL)))
+
+    kwargs = telegram.application.bot.send_message.call_args.kwargs
+    assert kwargs["reply_markup"].inline_keyboard[0][0].url == CAPTCHA_URL
+    assert telegram.captcha_exchange.message_ids == {555}
+
+
+def test_captcha_payload_sends_without_exchange_configured():
+    telegram = _captcha_telegram()
+    telegram.captcha_exchange = None
+
+    asyncio.run(telegram._send_captcha_payload(CaptchaChallengeAlert(CAPTCHA_URL)))
+
+    telegram.application.bot.send_message.assert_called_once()
