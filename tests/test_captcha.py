@@ -8,6 +8,9 @@ from types import SimpleNamespace
 
 from tgtg_scanner.captcha import (
     CaptchaChallenge,
+    CaptchaChallengeAlert,
+    CaptchaExchange,
+    CaptchaStatusAck,
     _is_plausible_datadome,
     captcha_url_from_response,
     normalize_datadome_value,
@@ -268,3 +271,49 @@ def test_is_plausible_datadome_rejects_control_chars():
 
 def test_is_plausible_datadome_rejects_replacement_char():
     assert _is_plausible_datadome("bad�cookie") is False
+
+
+def test_exchange_offer_take_roundtrip():
+    exchange = CaptchaExchange()
+    assert exchange.take_cookie() is None
+    exchange.offer_cookie("freshcookie")
+    assert exchange.has_pending_cookie()
+    assert exchange.take_cookie() == "freshcookie"
+    assert not exchange.has_pending_cookie()
+
+
+def test_exchange_should_alert_once_per_url():
+    exchange = CaptchaExchange()
+    assert exchange.should_alert(CAPTCHA_URL) is True
+    assert exchange.should_alert(CAPTCHA_URL) is False
+    assert exchange.has_active_alert() is True
+    assert exchange.should_alert(CAPTCHA_URL + "-rotated") is True
+
+
+def test_exchange_clear_resets_all_state():
+    exchange = CaptchaExchange()
+    exchange.should_alert(CAPTCHA_URL)
+    exchange.offer_cookie("leftover")
+    exchange.record_message_id(42)
+
+    exchange.clear()
+
+    assert exchange.has_active_alert() is False
+    assert exchange.has_pending_cookie() is False
+    assert exchange.message_ids == set()
+    assert exchange.should_alert(CAPTCHA_URL) is True
+
+
+def test_exchange_message_ids_dedupe():
+    exchange = CaptchaExchange()
+    exchange.record_message_id(7)
+    exchange.record_message_id(7)
+    assert exchange.message_ids == {7}
+
+
+def test_captcha_payload_defaults():
+    ack = CaptchaStatusAck("done")
+    assert ack.text == "done"
+    assert ack.button_url is None
+    alert = CaptchaChallengeAlert(CAPTCHA_URL)
+    assert alert.url == CAPTCHA_URL

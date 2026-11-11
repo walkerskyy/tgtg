@@ -6,10 +6,12 @@ import json
 import logging
 import re
 import sys
+import threading
 from dataclasses import dataclass
 from datetime import datetime
 from http import HTTPStatus
 from pathlib import Path
+from queue import Empty, Queue
 
 log = logging.getLogger("tgtg")
 
@@ -25,6 +27,77 @@ class CaptchaChallenge:
     url: str
     first_seen: datetime
     warned: bool = False
+
+
+@dataclass
+class CaptchaChallengeAlert:
+    """Telegram payload asking the user to solve a DataDome captcha challenge."""
+
+    url: str
+
+
+@dataclass
+class CaptchaStatusAck:
+    """Telegram payload reporting a captcha recovery outcome."""
+
+    text: str
+    button_url: str | None = None
+
+
+class CaptchaExchange:
+    """Thread-safe handoff of pasted datadome cookies and alert state between threads.
+
+    The Telegram notifier thread offers cookies and records message ids; the
+    scanner thread takes cookies, arms alerts, and clears state after recovery.
+    Cookie values are never logged by this class.
+    """
+
+    def __init__(self) -> None:
+        self._queue: Queue[str] = Queue()
+        self._lock = threading.Lock()
+        self._alerted_url: str | None = None
+        self.message_ids: set[int] = set()
+
+    def offer_cookie(self, token: str) -> None:
+        """Queue a validated datadome token received from the user."""
+        self._queue.put(token)
+
+    def take_cookie(self) -> str | None:
+        """Return the next queued token, or None when the queue is empty."""
+        try:
+            return self._queue.get_nowait()
+        except Empty:
+            return None
+
+    def has_pending_cookie(self) -> bool:
+        """True while a pasted cookie is waiting to be probed."""
+        return not self._queue.empty()
+
+    def should_alert(self, url: str) -> bool:
+        """True at most once per challenge URL; marks the URL as alerted."""
+        with self._lock:
+            if url == self._alerted_url:
+                return False
+            self._alerted_url = url
+            return True
+
+    def has_active_alert(self) -> bool:
+        """True while a challenge URL has been alerted and not yet cleared."""
+        with self._lock:
+            return self._alerted_url is not None
+
+    def record_message_id(self, message_id: int) -> None:
+        """Record a bot message id that counts as a valid reply target."""
+        with self._lock:
+            self.message_ids.add(message_id)
+
+    def clear(self) -> None:
+        """Reset all state after successful recovery."""
+        with self._lock:
+            self._alerted_url = None
+            self.message_ids.clear()
+        while self.take_cookie() is not None:
+            pass
 
 
 def captcha_url_from_response(response) -> str | None:
