@@ -11,6 +11,7 @@ from telegram.error import TimedOut
 
 from tgtg_scanner.errors import AppriseConfigurationError
 from tgtg_scanner.models import Config, Cron, Favorites, Item, Reservations
+from tgtg_scanner.notifiers import Notifier, Notifiers
 from tgtg_scanner.notifiers.apprise import Apprise
 from tgtg_scanner.notifiers.console import Console
 from tgtg_scanner.notifiers.discord import Discord
@@ -590,3 +591,24 @@ def test_discord(test_item: Item, reservations: Reservations, favorites: Favorit
     discord.send(test_item)
     sleep(0.5)
     discord.stop()
+
+
+def test_notifiers_get_returns_matching_instance(
+    reservations: Reservations, favorites: Favorites, mocked_telegram: MockerFixture
+):
+    notifiers = Notifiers(_telegram_enabled_config(), reservations, favorites)
+
+    assert isinstance(notifiers.get(Telegram), Telegram)
+
+
+def test_notifiers_get_unknown_class_returns_none(reservations: Reservations, favorites: Favorites):
+    class _Unregistered(Notifier):
+        def _send(self, item):
+            return None
+
+        def __repr__(self):
+            return "unregistered"
+
+    notifiers = Notifiers(Config(), reservations, favorites)
+
+    assert notifiers.get(_Unregistered) is None  # type: ignore[type-abstract]

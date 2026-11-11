@@ -46,6 +46,10 @@ class Notifiers:
         """
         return len(self._enabled_notifiers)
 
+    def get(self, notifier_cls: type[Notifier]) -> Notifier | None:
+        """Return the first notifier instance of the given class, or None."""
+        return next((notifier for notifier in self._notifiers if isinstance(notifier, notifier_cls)), None)
+
     def send(self, item: Item | Reservation) -> None:
         """Send notifications on all enabled notifiers.
 
