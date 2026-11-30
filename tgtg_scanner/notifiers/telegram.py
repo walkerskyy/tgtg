@@ -56,12 +56,16 @@ log = logging.getLogger("tgtg")
 def _private(func):
     @wraps(func)
     async def wrapper(self: Telegram, update: Update, context: CallbackContext) -> None:
+        message = update.effective_message
+        if message is None:
+            log.warning("Update %s caused error: no effective message", update.update_id)
+            return
         if not self._is_my_chat(update):
             log.warning(
                 "Unauthorized access to %s from chat id %s and user id %s",
                 func.__name__,
-                update.effective_chat.id if update.effective_chat else None,
-                update.effective_user.id if update.effective_user else None,
+                message.chat.id,
+                message.from_user.id if message.from_user else "unknown",
             )
             return
         return await func(self, update, context)
@@ -338,7 +342,7 @@ class Telegram(Notifier):
                         reply_markup=reply_markup,
                     )
                     if track_replies and self.captcha_exchange is not None and sent is not None and sent.message_id:
-                        self.captcha_exchange.record_message_id(sent.message_id)
+                        self.captcha_exchange.record_message_id(chat_id, sent.message_id)
                 self.retries = 0
             except BadRequest as err:
                 err_message = err.message
@@ -372,7 +376,8 @@ class Telegram(Notifier):
         await self._send_message(message, None, reply_markup, track_replies=track)
 
     def _is_my_chat(self, update: Update) -> bool:
-        return update.effective_chat is not None and str(update.effective_chat.id) in self.chat_ids
+        message = update.effective_message
+        return message is not None and str(message.chat.id) in self.chat_ids
 
     async def _get_id(self, update: Update, _) -> None:
         if update.message is None:
@@ -579,24 +584,27 @@ class Telegram(Notifier):
         """Accept a pasted datadome cookie as a reply to a tracked captcha alert message."""
         if self.captcha_exchange is None or not self.captcha_exchange.has_active_alert():
             return
-        reply = update.message.reply_to_message
+        message = update.effective_message
+        if message is None:
+            return
+        reply = message.reply_to_message
         if (
             reply is None
             or reply.from_user is None
             or reply.from_user.id != context.bot.id
-            or reply.message_id not in self.captcha_exchange.message_ids
+            or (str(message.chat.id), reply.message_id) not in self.captcha_exchange.message_ids
         ):
             return
-        value = normalize_datadome_value(update.message.text or "")
+        value = normalize_datadome_value(message.text or "")
         if value is None or not _is_plausible_datadome(value):
-            await update.message.reply_text(
+            await message.reply_text(
                 "That doesn't look like a datadome cookie value - "
                 "copy the 'datadome' cookie from the solved captcha page and reply again."
             )
             return
         self.captcha_exchange.offer_cookie(value)
         log.debug("Received datadome cookie from Telegram reply")
-        await update.message.reply_text("Checking the datadome cookie...")
+        await message.reply_text("Checking the datadome cookie...")
 
     async def _callback_query_handler(self, update: Update, _) -> None:
         if update.callback_query is None:
@@ -635,7 +643,7 @@ class Telegram(Notifier):
 
     async def _error(self, update: object, context: CallbackContext) -> None:
         """Log Errors caused by Updates."""
-        log.warning('Update "%s" caused error "%s"', update, context.error)
+        log.warning('Update "%s" caused error "%s"', update.update_id, context.error)
 
     async def _get_chat_id(self) -> None:
         r"""Initializes an interaction with the user

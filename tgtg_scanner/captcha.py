@@ -47,8 +47,8 @@ class CaptchaStatusAck:
 class CaptchaExchange:
     """Thread-safe handoff of pasted datadome cookies and alert state between threads.
 
-    The Telegram notifier thread offers cookies and records message ids; the
-    scanner thread takes cookies, arms alerts, and clears state after recovery.
+    The Telegram notifier thread offers cookies and records chat-scoped message ids;
+    the scanner thread takes cookies, arms alerts, and clears state after recovery.
     Cookie values are never logged by this class.
     """
 
@@ -56,7 +56,7 @@ class CaptchaExchange:
         self._queue: Queue[str] = Queue()
         self._lock = threading.Lock()
         self._alerted_url: str | None = None
-        self.message_ids: set[int] = set()
+        self.message_ids: set[tuple[str, int]] = set()
 
     def offer_cookie(self, token: str) -> None:
         """Queue a validated datadome token received from the user."""
@@ -86,10 +86,10 @@ class CaptchaExchange:
         with self._lock:
             return self._alerted_url is not None
 
-    def record_message_id(self, message_id: int) -> None:
-        """Record a bot message id that counts as a valid reply target."""
+    def record_message_id(self, chat_id: str | int, message_id: int) -> None:
+        """Record a (chat_id, message_id) pair that counts as a valid reply target."""
         with self._lock:
-            self.message_ids.add(message_id)
+            self.message_ids.add((str(chat_id), message_id))
 
     def clear(self) -> None:
         """Reset all state after successful recovery."""

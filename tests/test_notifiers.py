@@ -669,7 +669,7 @@ def test_captcha_challenge_payload_sends_button_and_tracks_message_id():
     assert "reply to this message" in kwargs["text"]
     assert "\\-" in kwargs["text"]  # "detected - open" hyphen escaped
     assert "\\(" in kwargs["text"]  # "(DevTools" paren escaped
-    assert telegram.captcha_exchange.message_ids == {555}
+    assert telegram.captcha_exchange.message_ids == {("123456", 555)}
 
 
 def test_captcha_status_ack_payload_without_button_not_tracked():
@@ -690,7 +690,7 @@ def test_captcha_status_ack_payload_with_button_tracked():
 
     kwargs = telegram.application.bot.send_message.call_args.kwargs
     assert kwargs["reply_markup"].inline_keyboard[0][0].url == CAPTCHA_URL
-    assert telegram.captcha_exchange.message_ids == {555}
+    assert telegram.captcha_exchange.message_ids == {("123456", 555)}
 
 
 def test_captcha_payload_sends_without_exchange_configured():
@@ -721,7 +721,7 @@ def test_captcha_tracking_records_each_chat_message_id():
 
     asyncio.run(telegram._send_captcha_payload(CaptchaChallengeAlert(CAPTCHA_URL)))
 
-    assert telegram.captcha_exchange.message_ids == {555, 556}
+    assert telegram.captcha_exchange.message_ids == {("1", 555), ("2", 556)}
 
 
 def test_captcha_tracking_survives_retry_recursion():
@@ -734,7 +734,7 @@ def test_captcha_tracking_survives_retry_recursion():
 
     asyncio.run(telegram._send_captcha_payload(CaptchaChallengeAlert(CAPTCHA_URL)))
 
-    assert telegram.captcha_exchange.message_ids == {777}
+    assert telegram.captcha_exchange.message_ids == {("123456", 777)}
 
 
 def _captcha_reply_setup(
@@ -748,7 +748,7 @@ def _captcha_reply_setup(
     telegram.chat_ids = ["123456"]
     telegram.captcha_exchange = CaptchaExchange()
     telegram.captcha_exchange.should_alert(CAPTCHA_URL)
-    telegram.captcha_exchange.record_message_id(555)
+    telegram.captcha_exchange.record_message_id("123456", 555)
     update = MagicMock()
     update.message.chat.id = chat_id
     update.effective_chat.id = chat_id
@@ -756,6 +756,7 @@ def _captcha_reply_setup(
     update.message.reply_text = AsyncMock()
     update.message.reply_to_message.message_id = reply_to_id
     update.message.reply_to_message.from_user.id = reply_from_id if reply_from_id is not None else bot_id
+    update.effective_message = update.message
     context = MagicMock()
     context.bot.id = bot_id
     return telegram, update, context
@@ -841,3 +842,49 @@ def test_captcha_reply_handler_registered_after_url_handler():
 
     assert telegram._captcha_reply_handler in callbacks
     assert callbacks.index(telegram._captcha_reply_handler) > callbacks.index(telegram._url_handler)
+
+
+def test_captcha_reply_edited_message_queued():
+    telegram, _, context = _captcha_reply_setup("cookie123")
+    update = MagicMock()
+    update.message = None
+    update.edited_message = MagicMock()
+    update.edited_message.chat.id = 123456
+    update.edited_message.text = "cookie123"
+    update.edited_message.reply_text = AsyncMock()
+    update.edited_message.reply_to_message.message_id = 555
+    update.edited_message.reply_to_message.from_user.id = 777
+    # MagicMock does not emulate PTB's Update.effective_message property (message or edited_message)
+    update.effective_message = update.edited_message
+    update.update_id = 42
+
+    asyncio.run(telegram._captcha_reply_handler(update, context))
+
+    assert telegram.captcha_exchange.take_cookie() == "cookie123"
+    update.edited_message.reply_text.assert_called_once_with("Checking the datadome cookie...")
+
+
+def test_error_handler_does_not_log_update_content(caplog):
+    telegram = object.__new__(Telegram)
+    update = MagicMock()
+    update.update_id = 42
+    update.message.text = "s3cretcookie"
+    context = MagicMock()
+    context.error = Exception("boom")
+
+    with caplog.at_level(logging.WARNING, logger="tgtg"):
+        asyncio.run(telegram._error(update, context))
+
+    assert "s3cretcookie" not in caplog.text
+    assert "42" in caplog.text  # update id must be logged so the entry stays diagnosable
+
+
+def test_captcha_reply_ignores_message_id_from_other_chat():
+    telegram, update, context = _captcha_reply_setup("cookie123")
+    telegram.chat_ids = ["123456", "999"]
+    update.message.chat.id = 999  # authorized chat, same numeric message id as tracked in chat 123456
+
+    asyncio.run(telegram._captcha_reply_handler(update, context))
+
+    assert telegram.captcha_exchange.take_cookie() is None
+    update.message.reply_text.assert_not_called()

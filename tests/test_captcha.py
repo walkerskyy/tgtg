@@ -294,7 +294,7 @@ def test_exchange_clear_resets_all_state():
     exchange = CaptchaExchange()
     exchange.should_alert(CAPTCHA_URL)
     exchange.offer_cookie("leftover")
-    exchange.record_message_id(42)
+    exchange.record_message_id("1", 42)
 
     exchange.clear()
 
@@ -306,9 +306,9 @@ def test_exchange_clear_resets_all_state():
 
 def test_exchange_message_ids_dedupe():
     exchange = CaptchaExchange()
-    exchange.record_message_id(7)
-    exchange.record_message_id(7)
-    assert exchange.message_ids == {7}
+    exchange.record_message_id("1", 7)
+    exchange.record_message_id("1", 7)
+    assert exchange.message_ids == {("1", 7)}
 
 
 def test_captcha_payload_defaults():
