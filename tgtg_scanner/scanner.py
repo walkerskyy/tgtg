@@ -8,7 +8,13 @@ from typing import NoReturn
 
 from progress.spinner import Spinner
 
-from tgtg_scanner.captcha import prompt_datadome, read_browser_datadome, read_inbox_datadome
+from tgtg_scanner.captcha import (
+    CaptchaChallenge,
+    CaptchaExchange,
+    prompt_datadome,
+    read_browser_datadome,
+    read_inbox_datadome,
+)
 from tgtg_scanner.errors import TgtgAPIError, TgtgLoginError
 from tgtg_scanner.models import (
     Config,
@@ -31,6 +37,7 @@ from tgtg_scanner.models.reservations import (
 from tgtg_scanner.models.reservations import Reservation as ReservationObj
 from tgtg_scanner.models.stock_monitor import StockMonitor
 from tgtg_scanner.notifiers import Notifiers
+from tgtg_scanner.notifiers.telegram import Telegram
 from tgtg_scanner.tgtg_client import BASE_URL, TgtgClient, extract_datadome, normalize_cookie, resolve_user_agent
 
 log = logging.getLogger("tgtg")
@@ -67,6 +74,8 @@ class Scanner:
         self.cron = self.config.schedule_cron
         self.monitor = StockMonitor(price_monitoring=self.config.price_monitoring)
         self.notifiers: Notifiers | None = None
+        self.captcha_exchange = CaptchaExchange()
+        self._telegram_notifier: Telegram | None = None
         self.location: Location | None = None
         self.tgtg_client = self._build_client(config)
         reservations_dir = None
@@ -265,17 +274,55 @@ class Scanner:
         else:
             self._job()
 
+    def _attach_captcha_exchange(self) -> None:
+        """Wire the captcha exchange into an enabled Telegram notifier."""
+        if self.notifiers is None:
+            return
+        notifier = self.notifiers.get(Telegram)
+        if isinstance(notifier, Telegram) and notifier.enabled:
+            notifier.attach_captcha_exchange(self.captcha_exchange)
+            self._telegram_notifier = notifier
+            if self.tgtg_client.captcha is not None and self.config.telegram.disable_commands:
+                log.warning(
+                    "DataDome captcha pending and Telegram DisableCommands is true - "
+                    "the bot cannot receive cookie replies; enable bot commands or use the other captcha sources"
+                )
+
+    def _maybe_alert_captcha(self, challenge: CaptchaChallenge) -> None:
+        """Send the captcha challenge to Telegram once per challenge URL (never raises)."""
+        if self._telegram_notifier is None:
+            return
+        if not self.captcha_exchange.should_alert(challenge.url):
+            return
+        try:
+            self._telegram_notifier.send_captcha_alert(challenge.url)
+            log.info("DataDome captcha challenge sent to Telegram (solve: %s)", challenge.url)
+        except Exception as exc:
+            log.warning("Could not send DataDome captcha alert to Telegram: %s", exc)
+
+    def _send_captcha_ack(self, text: str, button_url: str | None = None) -> None:
+        """Queue a captcha status message on Telegram (never raises, never logs a cookie)."""
+        if self._telegram_notifier is None:
+            return
+        try:
+            self._telegram_notifier.send_captcha_status_ack(text, button_url=button_url)
+        except Exception as exc:
+            log.debug("Could not send captcha Telegram ack: %s", exc)
+
     def _recover_captcha(self) -> None:
         """Attempt datadome recovery for a pending captcha challenge (never raises)."""
         challenge = self.tgtg_client.captcha
         if challenge is None:
             return
         try:
-            candidate: str | None = None
+            self._maybe_alert_captcha(challenge)
+            candidate: str | None = self.captcha_exchange.take_cookie()
+            from_telegram = candidate is not None
+            from_prompt = False
             from_inbox = False
-            if self.config.tgtg.captcha_prompt:
+            if candidate is None and self.config.tgtg.captcha_prompt:
                 candidate = prompt_datadome(challenge)
-            from_prompt = candidate is not None
+                from_prompt = candidate is not None
             if candidate is None:
                 browser = self.config.tgtg.captcha_browser
                 if browser and browser.lower() != "off":
@@ -292,7 +339,9 @@ class Scanner:
             previous = extract_datadome(self.tgtg_client)
             if candidate == previous:
                 log.debug("Captcha candidate not fresh - still waiting (solve: %s)", challenge.url)
-                if self.config.tgtg.captcha_prompt and from_prompt:
+                if from_telegram:
+                    self._send_captcha_ack("Pasted cookie matches the current one - solve the captcha for a fresh value")
+                elif self.config.tgtg.captcha_prompt and from_prompt:
                     log.info("Pasted datadome cookie matches the current one - paste a fresh value from the solved captcha page")
                 return
             self.tgtg_client.apply_datadome(candidate)
@@ -302,6 +351,10 @@ class Scanner:
                 status = exc.args[0] if isinstance(exc, TgtgAPIError) and exc.args else None
                 if status == 403:
                     log.warning("Candidate datadome cookie rejected: %s", exc)
+                    self._send_captcha_ack(
+                        "Cookie rejected - open the link again, solve it, and reply with a fresh value",
+                        button_url=challenge.url,
+                    )
                 else:
                     log.warning("Captcha probe failed (transient: %s) - retrying next cooldown", exc)
                 if self.tgtg_client.captcha is None:
@@ -326,6 +379,9 @@ class Scanner:
                     inbox_path.unlink()
                 except OSError as exc:
                     log.warning("Could not remove consumed captcha inbox %s: %s", inbox_path, exc)
+            if self.captcha_exchange.has_active_alert():
+                self._send_captcha_ack("Datadome recovered - scanning resumes")
+            self.captcha_exchange.clear()
             self.tgtg_client.captcha = None
             log.info("Datadome captcha recovered - resuming normal scanning")
         except Exception as exc:
@@ -480,6 +536,7 @@ class Scanner:
         if self.config.metrics:
             self.metrics.enable_metrics()
         self.notifiers = Notifiers(self.config, self.reservations, self.favorites)
+        self._attach_captcha_exchange()
         self.notifiers.start()
         self._send_startup_test_notification()
         # start scanner

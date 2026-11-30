@@ -10,6 +10,7 @@ from tgtg_scanner.errors import TgtgAPIError, TgtgLoginError
 from tgtg_scanner.models import Config, Item
 from tgtg_scanner.models.reservations import USER_BLOCKED, Reservation
 from tgtg_scanner.models.schedule import Schedule
+from tgtg_scanner.notifiers.telegram import Telegram
 from tgtg_scanner.scanner import Scanner
 from tgtg_scanner.tgtg_client import extract_datadome
 
@@ -863,3 +864,149 @@ def test_recover_captcha_prompt_none_falls_back_to_inbox(scanner: Scanner, tmp_p
     assert scanner.tgtg_client.cookie == "datadome=inboxcookie"
     mock_favorites.assert_called_once()
     mock_save.assert_called_once()
+
+
+def _recover_no_candidates(scanner: Scanner, mocker: MockerFixture):
+    mocker.patch("tgtg_scanner.scanner.read_browser_datadome", return_value=None)
+    mocker.patch("tgtg_scanner.scanner.read_inbox_datadome", return_value=None)
+
+
+def test_recover_captcha_telegram_cookie_used_first(scanner: Scanner, mocker: MockerFixture):
+    scanner.config.tgtg.captcha_prompt = True
+    scanner.tgtg_client.captcha = _pending_captcha()
+    scanner.captcha_exchange.offer_cookie("telegramcookie")
+    mock_prompt = mocker.patch("tgtg_scanner.scanner.prompt_datadome")
+    mock_browser = mocker.patch("tgtg_scanner.scanner.read_browser_datadome", return_value="browsercookie")
+    mocker.patch("tgtg_scanner.scanner.read_inbox_datadome")
+    mock_favorites = mocker.patch.object(scanner.tgtg_client, "get_favorites", return_value=[])
+    mock_save = mocker.patch.object(scanner, "_save_tokens")
+
+    scanner._recover_captcha()
+
+    mock_prompt.assert_not_called()
+    mock_browser.assert_not_called()
+    mock_favorites.assert_called_once()
+    mock_save.assert_called_once()
+    assert scanner.tgtg_client.captcha is None
+    assert scanner.tgtg_client.cookie == "datadome=telegramcookie"
+    assert scanner.captcha_exchange.has_pending_cookie() is False
+
+
+def test_recover_captcha_sends_alert_once_per_challenge(scanner: Scanner, mocker: MockerFixture):
+    scanner.tgtg_client.captcha = _pending_captcha()
+    telegram = mocker.MagicMock()
+    scanner._telegram_notifier = telegram
+    _recover_no_candidates(scanner, mocker)
+
+    scanner._recover_captcha()
+    scanner._recover_captcha()
+
+    telegram.send_captcha_alert.assert_called_once_with(scanner.tgtg_client.captcha.url)
+    assert scanner.captcha_exchange.has_active_alert() is True
+
+
+def test_recover_captcha_no_alert_without_telegram(scanner: Scanner, mocker: MockerFixture):
+    scanner.tgtg_client.captcha = _pending_captcha()
+    _recover_no_candidates(scanner, mocker)
+
+    scanner._recover_captcha()
+
+    assert scanner._telegram_notifier is None
+    assert scanner.captcha_exchange.has_active_alert() is False
+
+
+def test_recover_captcha_success_clears_exchange_and_acks(scanner: Scanner, mocker: MockerFixture):
+    scanner.tgtg_client.captcha = _pending_captcha()
+    telegram = mocker.MagicMock()
+    scanner._telegram_notifier = telegram
+    scanner.captcha_exchange.offer_cookie("freshcookie")
+    _recover_no_candidates(scanner, mocker)
+    mocker.patch.object(scanner.tgtg_client, "get_favorites", return_value=[])
+    mocker.patch.object(scanner, "_save_tokens")
+
+    scanner._recover_captcha()
+
+    telegram.send_captcha_status_ack.assert_called_once_with("Datadome recovered - scanning resumes", button_url=None)
+    assert scanner.captcha_exchange.has_active_alert() is False
+    assert scanner.captcha_exchange.has_pending_cookie() is False
+    assert scanner.tgtg_client.captcha is None
+
+
+def test_recover_captcha_rejected_probe_acks_with_button(scanner: Scanner, mocker: MockerFixture):
+    scanner.tgtg_client.captcha = _pending_captcha()
+    telegram = mocker.MagicMock()
+    scanner._telegram_notifier = telegram
+    scanner.captcha_exchange.offer_cookie("badcookie")
+    scanner.tgtg_client.apply_datadome("oldcookie")
+    _recover_no_candidates(scanner, mocker)
+    mocker.patch.object(scanner.tgtg_client, "get_favorites", side_effect=TgtgAPIError(403, b"captcha challenge"))
+    mock_save = mocker.patch.object(scanner, "_save_tokens")
+
+    scanner._recover_captcha()
+
+    assert scanner.tgtg_client.captcha is not None
+    assert extract_datadome(scanner.tgtg_client) == "oldcookie"
+    mock_save.assert_not_called()
+    telegram.send_captcha_status_ack.assert_called_once_with(
+        "Cookie rejected - open the link again, solve it, and reply with a fresh value",
+        button_url=scanner.tgtg_client.captcha.url,
+    )
+
+
+def test_recover_captcha_stale_telegram_cookie_acks(scanner: Scanner, mocker: MockerFixture):
+    scanner.tgtg_client.captcha = _pending_captcha()
+    telegram = mocker.MagicMock()
+    scanner._telegram_notifier = telegram
+    scanner.tgtg_client.apply_datadome("samecookie")
+    scanner.captcha_exchange.offer_cookie("samecookie")
+    mock_favorites = mocker.patch.object(scanner.tgtg_client, "get_favorites")
+
+    scanner._recover_captcha()
+
+    mock_favorites.assert_not_called()
+    telegram.send_captcha_status_ack.assert_called_once_with(
+        "Pasted cookie matches the current one - solve the captcha for a fresh value", button_url=None
+    )
+    assert scanner.tgtg_client.captcha is not None
+
+
+def test_attach_captcha_exchange_wires_enabled_telegram(scanner: Scanner, mocker: MockerFixture):
+    telegram = mocker.MagicMock(spec=Telegram)
+    telegram.enabled = True
+    notifiers_mock = mocker.MagicMock()
+    notifiers_mock.get.return_value = telegram
+    scanner.notifiers = notifiers_mock
+
+    scanner._attach_captcha_exchange()
+
+    notifiers_mock.get.assert_called_once_with(Telegram)
+    telegram.attach_captcha_exchange.assert_called_once_with(scanner.captcha_exchange)
+    assert scanner._telegram_notifier is telegram
+
+
+def test_attach_captcha_exchange_skips_disabled_telegram(scanner: Scanner, mocker: MockerFixture):
+    telegram = mocker.MagicMock(spec=Telegram)
+    telegram.enabled = False
+    notifiers_mock = mocker.MagicMock()
+    notifiers_mock.get.return_value = telegram
+    scanner.notifiers = notifiers_mock
+
+    scanner._attach_captcha_exchange()
+
+    telegram.attach_captcha_exchange.assert_not_called()
+    assert scanner._telegram_notifier is None
+
+
+def test_attach_warns_when_captcha_pending_and_commands_disabled(scanner: Scanner, mocker: MockerFixture, caplog):
+    scanner.tgtg_client.captcha = _pending_captcha()
+    scanner.config.telegram.disable_commands = True
+    telegram = mocker.MagicMock(spec=Telegram)
+    telegram.enabled = True
+    notifiers_mock = mocker.MagicMock()
+    notifiers_mock.get.return_value = telegram
+    scanner.notifiers = notifiers_mock
+
+    with caplog.at_level(logging.WARNING, logger="tgtg"):
+        scanner._attach_captcha_exchange()
+
+    assert "DisableCommands" in caplog.text
