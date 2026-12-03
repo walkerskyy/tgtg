@@ -276,6 +276,7 @@ class Scanner:
 
     def _attach_captcha_exchange(self) -> None:
         """Wire the captcha exchange into an enabled Telegram notifier."""
+        self._telegram_notifier = None
         if self.notifiers is None:
             return
         notifier = self.notifiers.get(Telegram)
@@ -294,6 +295,11 @@ class Scanner:
             return
         if not self.captcha_exchange.should_alert(challenge.url):
             return
+        if self.config.telegram.disable_commands:
+            log.warning(
+                "DataDome captcha alert sent but Telegram DisableCommands is true - "
+                "cookie replies are disabled; enable bot commands or use the other captcha sources"
+            )
         try:
             self._telegram_notifier.send_captcha_alert(challenge.url)
             log.info("DataDome captcha challenge sent to Telegram (solve: %s)", challenge.url)
@@ -351,12 +357,15 @@ class Scanner:
                 status = exc.args[0] if isinstance(exc, TgtgAPIError) and exc.args else None
                 if status == 403:
                     log.warning("Candidate datadome cookie rejected: %s", exc)
-                    self._send_captcha_ack(
-                        "Cookie rejected - open the link again, solve it, and reply with a fresh value",
-                        button_url=challenge.url,
-                    )
+                    if from_telegram:
+                        self._send_captcha_ack(
+                            "Cookie rejected - open the link again, solve it, and reply with a fresh value",
+                            button_url=challenge.url,
+                        )
                 else:
                     log.warning("Captcha probe failed (transient: %s) - retrying next cooldown", exc)
+                    if from_telegram:
+                        self._send_captcha_ack("Couldn't verify the cookie just now - please try again shortly")
                 if self.tgtg_client.captcha is None:
                     self.tgtg_client.captcha = challenge
                 if previous:

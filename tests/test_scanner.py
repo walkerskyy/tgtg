@@ -1010,3 +1010,53 @@ def test_attach_warns_when_captcha_pending_and_commands_disabled(scanner: Scanne
         scanner._attach_captcha_exchange()
 
     assert "DisableCommands" in caplog.text
+
+
+def test_recover_captcha_alert_send_failure_does_not_raise(scanner: Scanner, mocker: MockerFixture):
+    scanner.tgtg_client.captcha = _pending_captcha()
+    telegram = mocker.MagicMock()
+    telegram.send_captcha_alert.side_effect = RuntimeError("queue exploded")
+    scanner._telegram_notifier = telegram
+    scanner.captcha_exchange.offer_cookie("verifycookie")
+    _recover_no_candidates(scanner, mocker)
+    mock_favorites = mocker.patch.object(scanner.tgtg_client, "get_favorites", side_effect=TgtgAPIError(429, b"slow down"))
+    mocker.patch.object(scanner, "_save_tokens")
+
+    scanner._recover_captcha()  # must not raise
+
+    mock_favorites.assert_called_once()
+    assert scanner.captcha_exchange.has_active_alert() is True
+
+
+def test_recover_captcha_transient_telegram_failure_acks(scanner: Scanner, mocker: MockerFixture):
+    scanner.tgtg_client.captcha = _pending_captcha()
+    telegram = mocker.MagicMock()
+    scanner._telegram_notifier = telegram
+    scanner.captcha_exchange.offer_cookie("networkcookie")
+    scanner.tgtg_client.apply_datadome("oldcookie")
+    _recover_no_candidates(scanner, mocker)
+    mocker.patch.object(scanner.tgtg_client, "get_favorites", side_effect=TgtgAPIError(429, b"slow down"))
+
+    scanner._recover_captcha()
+
+    telegram.send_captcha_status_ack.assert_called_once_with(
+        "Couldn't verify the cookie just now - please try again shortly", button_url=None
+    )
+    assert scanner.tgtg_client.captcha is not None
+    assert extract_datadome(scanner.tgtg_client) == "oldcookie"
+
+
+def test_recover_captcha_browser_rejection_does_not_ack_chat(scanner: Scanner, mocker: MockerFixture):
+    scanner.tgtg_client.captcha = _pending_captcha()
+    telegram = mocker.MagicMock()
+    scanner._telegram_notifier = telegram
+    scanner.tgtg_client.apply_datadome("oldcookie")
+    _recover_no_candidates(scanner, mocker)
+    mocker.patch("tgtg_scanner.scanner.read_browser_datadome", return_value="badbrowsercookie")
+    mocker.patch.object(scanner.tgtg_client, "get_favorites", side_effect=TgtgAPIError(403, b"captcha challenge"))
+
+    scanner._recover_captcha()
+
+    telegram.send_captcha_status_ack.assert_not_called()
+    assert scanner.tgtg_client.captcha is not None
+    assert extract_datadome(scanner.tgtg_client) == "oldcookie"
