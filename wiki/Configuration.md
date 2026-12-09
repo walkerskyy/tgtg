@@ -114,6 +114,7 @@ array accept two optional fields:
 | UserAgent           | TGTG_USER_AGENT            | Fixed User Agent Header                 | auto    |          |
 | CaptchaBrowser      | TGTG_CAPTCHA_BROWSER       | datadome auto-read browser (needs `[captcha]` extra, `off` disables) | `chrome` |          |
 | CaptchaCooldown     | TGTG_CAPTCHA_COOLDOWN      | probe interval while captcha pending  | `600`   |          |
+| CaptchaPrompt       | TGTG_CAPTCHA_PROMPT        | terminal paste prompt while captcha pending (see [DataDome captcha recovery](#datadome-captcha-recovery)) | `false` |          |
 
 ### [LOCATION] / Location settings
 
@@ -182,6 +183,19 @@ array accept two optional fields:
 | OnlyReservations | TELEGRAM_ONLY_RESERVATIONS | only send notifications for reservations | `false`                                                                                                                 |                     |           |
 | Timeout          | TELEGRAM_TIMEOUT           | timeout for telegram API requests        | 60                                                                                                                      |                     |           |
 | Cron             | TELEGRAM_CRON              | enable notification only on schedule     | `* * * * *`                                                                                                             |                     |           |
+
+#### DataDome captcha recovery
+
+While a DataDome captcha challenge is pending, the bot sends the challenge link to your configured chat IDs with an **Open captcha** button.
+Open the link, solve the captcha, copy the `datadome` cookie value (browser DevTools -> Application -> Cookies), and reply to that bot message with the value.
+The scanner verifies the cookie against the TGTG API and resumes scanning automatically, replying either with a confirmation or with a rejection message and a fresh button.
+
+Notes:
+
+- Cookie replies require bot commands to be enabled (`DisableCommands = false`), because the bot receives them via Telegram message polling.
+- Captcha alerts bypass mute, cron, and `OnlyReservations` - they are operational messages, not item notifications.
+- Recommended mobile setup (e.g. Termux): `CaptchaBrowser = off` and `CaptchaPrompt = false`; the Telegram reply flow replaces both.
+- In debug mode (`-d`), the underlying Telegram framework may log incoming message text; the scanner's own log messages never contain cookie values.
 
 #### Note on Markdown V2
 
