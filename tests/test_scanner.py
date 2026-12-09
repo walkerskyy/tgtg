@@ -1064,6 +1064,7 @@ def test_recover_captcha_browser_rejection_does_not_ack_chat(scanner: Scanner, m
 
 def test_sleep_interruptible_wakes_on_pending_cookie(scanner: Scanner, mocker: MockerFixture):
     mock_sleep = mocker.patch("tgtg_scanner.scanner.sleep")
+    scanner.tgtg_client.captcha = _pending_captcha()
     scanner.captcha_exchange.offer_cookie("cookie")
 
     scanner._sleep_interruptible(30, Activity(False))
@@ -1078,3 +1079,30 @@ def test_sleep_interruptible_sleeps_full_duration_without_cookie(scanner: Scanne
 
     assert mock_sleep.call_count == 30
     mock_sleep.assert_called_with(1.0)
+
+
+def test_sleep_interruptible_ignores_stranded_cookie_without_challenge(scanner: Scanner, mocker: MockerFixture):
+    mock_sleep = mocker.patch("tgtg_scanner.scanner.sleep")
+    scanner.captcha_exchange.offer_cookie("stranded")
+    assert scanner.tgtg_client.captcha is None
+
+    scanner._sleep_interruptible(30, Activity(False))
+
+    assert mock_sleep.call_count == 30
+
+
+def test_sleep_interruptible_wakes_mid_sleep_when_cookie_arrives(scanner: Scanner, mocker: MockerFixture):
+    scanner.tgtg_client.captcha = _pending_captcha()
+    offered = {"done": False}
+
+    def _offer_on_third(*_args):
+        if not offered["done"] and mock_sleep.call_count >= 3:
+            offered["done"] = True
+            scanner.captcha_exchange.offer_cookie("midway")
+
+    mock_sleep = mocker.patch("tgtg_scanner.scanner.sleep", side_effect=_offer_on_third)
+
+    scanner._sleep_interruptible(30, Activity(False))
+
+    assert offered["done"] is True
+    assert mock_sleep.call_count == 3

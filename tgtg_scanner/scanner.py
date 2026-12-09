@@ -263,7 +263,7 @@ class Scanner:
         """Sleep in ~1s steps, waking early when a pasted datadome cookie is waiting."""
         steps = max(int(sleep_time), 1)
         for _ in range(steps):
-            if self.captcha_exchange.has_pending_cookie():
+            if self.tgtg_client.captcha is not None and self.captcha_exchange.has_pending_cookie():
                 log.debug("Waking early - datadome cookie reply pending")
                 break
             activity.next()
