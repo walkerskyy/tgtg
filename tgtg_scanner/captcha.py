@@ -92,6 +92,11 @@ class CaptchaExchange:
         with self._lock:
             self.message_ids.add((str(chat_id), message_id))
 
+    def has_reply_target(self, chat_id: str | int, message_id: int) -> bool:
+        """True when the (chat, message) pair was recorded as a replyable alert."""
+        with self._lock:
+            return (str(chat_id), message_id) in self.message_ids
+
     def clear(self) -> None:
         """Reset all state after successful recovery."""
         with self._lock:

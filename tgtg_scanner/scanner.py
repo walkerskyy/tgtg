@@ -376,7 +376,10 @@ class Scanner:
                 else:
                     log.warning("Captcha probe failed (transient: %s) - retrying next cooldown", exc)
                     if from_telegram:
-                        self._send_captcha_ack("Couldn't verify the cookie just now - please try again shortly")
+                        self._send_captcha_ack(
+                            "Couldn't verify the cookie just now - please try again shortly",
+                            button_url=challenge.url,
+                        )
                 if self.tgtg_client.captcha is None:
                     self.tgtg_client.captcha = challenge
                 if previous:

@@ -736,8 +736,6 @@ def test_captcha_tracking_records_each_chat_message_id():
 
 def test_captcha_tracking_survives_retry_recursion():
     telegram = _captcha_telegram()
-    from telegram.error import TimedOut
-
     sent = MagicMock()
     sent.message_id = 777
     telegram.application.bot.send_message = AsyncMock(side_effect=[TimedOut("timeout"), sent])

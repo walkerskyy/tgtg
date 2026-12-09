@@ -23,7 +23,8 @@ paste the `datadome` cookie value as a reply, and the scanner picks it up.
 - The existing probe-before-trust flow is reused unchanged: freshness check, apply,
   `get_favorites` probe, rollback on 403, `save_tokens` on success.
 - The user gets Telegram acks for the outcome: recovered, rejected (with the button
-  re-attached), invalid paste, stale paste.
+  re-attached), transient-failure (with the button re-attached), invalid paste, stale
+  paste. Acks are sent only for telegram-sourced candidates.
 - Additional path only: TTY prompt, browser-cookie, and inbox-file sources are untouched.
 
 ## Non-Goals
@@ -77,17 +78,22 @@ No new keys. Implicit requirements, documented in the wiki:
 6. The main loop's chunked sleep breaks early when `exchange.has_pending_cookie()`, so
    the next job cycle (within ~1 s) runs `_recover_captcha`, which consumes one queued
    cookie. Leftover cookies re-trigger the early wake on the following cycle.
-7. Probe outcomes (existing logic, unchanged):
+7. Probe outcomes (existing logic, unchanged except as amended below):
    - Success → if an alert was active, enqueue the ack *"Datadome recovered - scanning
      resumes"*, then `exchange.clear()` (drains queue, resets alerted URL and message
      IDs), persist tokens, clear the challenge.
-   - 403 → existing rollback; enqueue *"Cookie rejected - open the link again, solve it,
-     and reply with a fresh value."* with the challenge button re-attached and the ack
-     message ID tracked (so the user may reply to the alert or the ack).
-   - Transient probe failure → existing log-and-retry only; no Telegram ack.
+   - 403 → existing rollback; when the candidate came from Telegram, enqueue *"Cookie
+     rejected - open the link again, solve it, and reply with a fresh value"* with the
+     challenge button re-attached and the ack message ID tracked (so the user may reply
+     to the alert or the ack). Browser/inbox/prompt rejections keep the server-side
+     warning only — no chat ack.
+   - Transient probe failure → existing log-and-retry; when the candidate came from
+     Telegram, enqueue *"Couldn't verify the cookie just now - please try again
+     shortly"* with the challenge button re-attached and the ack message ID tracked (so
+     the user's natural reply is accepted as a fresh attempt).
    - Candidate equals the current cookie → existing early return; when the candidate
      came from Telegram, enqueue *"Pasted cookie matches the current one - solve the
-     captcha for a fresh value."*
+     captcha for a fresh value"* (no button; not a reply target).
 8. A new challenge with a different URL re-arms `should_alert` and triggers a fresh
    alert (bot restart included: the exchange is in-memory, but the re-detected challenge
    re-alerts automatically).
@@ -98,7 +104,7 @@ No new keys. Implicit requirements, documented in the wiki:
 
 | File | Change |
 |------|--------|
-| `tgtg_scanner/captcha.py` | New `CaptchaExchange` (offer/take/has_pending_cookie/should_alert/has_active_alert/clear; message-ID registry; never logs values). New payload dataclasses `CaptchaChallengeAlert(url)` and `CaptchaStatusAck(text, button_url=None)`. Sent message IDs are recorded in the exchange for challenge alerts and for status acks that carry a `button_url` (the rejected ack) — exactly the messages the user may reply to. The recovered and stale acks are not tracked. |
+| `tgtg_scanner/captcha.py` | New `CaptchaExchange` (offer/take/has_pending_cookie/should_alert/has_active_alert/clear; message-ID registry; never logs values). New payload dataclasses `CaptchaChallengeAlert(url)` and `CaptchaStatusAck(text, button_url=None)`. Sent message IDs are recorded in the exchange for challenge alerts and for status acks that carry a `button_url` (the rejected and transient-failure acks) — exactly the messages the user may reply to. The recovered and stale acks are not tracked. |
 | `tgtg_scanner/notifiers/telegram.py` | Public `attach_captcha_exchange(exchange)` and `send_captcha_alert(url)` / `send_captcha_status_ack(text, button_url=None)` (queue puts). `_run` consumer handles `CaptchaChallengeAlert` / `CaptchaStatusAck` before `_send`; alert/ack sending records message IDs into the exchange. New `_captcha_reply_handler` + registration (after command/URL handlers). |
 | `tgtg_scanner/notifiers/notifiers.py` | Public accessor to look up a notifier instance by class (e.g. `get(cls) -> Notifier \| None`). |
 | `tgtg_scanner/scanner.py` | Own `CaptchaExchange`; attach to Telegram instance in `run()`. `_recover_captcha`: telegram candidate first, acks + `clear()` on outcomes. `run()` sleep loop: break when a cookie is pending. Startup warning when a challenge is pending and `DisableCommands = true`. |
@@ -139,3 +145,20 @@ No new keys. Implicit requirements, documented in the wiki:
   handler, or acks) — matching the existing prompt behavior and its never-logs test.
 - Persistence goes only through the existing `save_tokens` path (config.ini and/or
   `TGTG_TOKEN_PATH` files), same as every other recovery source.
+
+## Amendments (post-review)
+
+Applied during final review of the shipped feature; the sections above are corrected
+in place to match:
+
+- **(a) Ack scope.** The 403 rejection ack and the transient-failure ack are sent only
+  for telegram-sourced candidates; browser/inbox/prompt rejections keep the server-side
+  warning with no chat ack. The transient-failure ack carries the challenge button
+  (`button_url`) so it is a tracked reply target.
+- **(b) Ack strings.** Quotes match the code exactly (no trailing periods):
+  `"Datadome recovered - scanning resumes"`,
+  `"Cookie rejected - open the link again, solve it, and reply with a fresh value"`,
+  `"Pasted cookie matches the current one - solve the captcha for a fresh value"`,
+  `"Couldn't verify the cookie just now - please try again shortly"`.
+  Rejection/stale/transient acks are sent only when a Telegram notifier is present;
+  the recovered ack is additionally gated on an active alert.

@@ -592,7 +592,7 @@ class Telegram(Notifier):
             reply is None
             or reply.from_user is None
             or reply.from_user.id != context.bot.id
-            or (str(message.chat.id), reply.message_id) not in self.captcha_exchange.message_ids
+            or not self.captcha_exchange.has_reply_target(message.chat.id, reply.message_id)
         ):
             return
         value = normalize_datadome_value(message.text or "")

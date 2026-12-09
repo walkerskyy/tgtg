@@ -1040,7 +1040,8 @@ def test_recover_captcha_transient_telegram_failure_acks(scanner: Scanner, mocke
     scanner._recover_captcha()
 
     telegram.send_captcha_status_ack.assert_called_once_with(
-        "Couldn't verify the cookie just now - please try again shortly", button_url=None
+        "Couldn't verify the cookie just now - please try again shortly",
+        button_url=scanner.tgtg_client.captcha.url,
     )
     assert scanner.tgtg_client.captcha is not None
     assert extract_datadome(scanner.tgtg_client) == "oldcookie"

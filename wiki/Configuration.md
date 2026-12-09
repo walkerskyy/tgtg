@@ -188,7 +188,7 @@ array accept two optional fields:
 
 While a DataDome captcha challenge is pending, the bot sends the challenge link to your configured chat IDs with an **Open captcha** button.
 Open the link, solve the captcha, copy the `datadome` cookie value (browser DevTools -> Application -> Cookies), and reply to that bot message with the value.
-The scanner verifies the cookie against the TGTG API and resumes scanning automatically, replying either with a confirmation or with a rejection message and a fresh button.
+The scanner verifies the cookie against the TGTG API and resumes scanning automatically, replying with a confirmation, a rejection message and a fresh button, a transient-failure notice, or a notice when the pasted value matches the current cookie.
 
 Notes:
 
