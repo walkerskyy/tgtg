@@ -1,4 +1,5 @@
-"""DataDome captcha interstitial detection and datadome cookie recovery helpers."""
+"""DataDome captcha interstitial detection, datadome cookie recovery helpers,
+and the cross-thread captcha exchange used for Telegram cookie replies."""
 
 from __future__ import annotations
 

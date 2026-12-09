@@ -308,7 +308,7 @@ class Scanner:
             return
         if self.config.telegram.disable_commands:
             log.warning(
-                "DataDome captcha alert sent but Telegram DisableCommands is true - "
+                "DataDome captcha alert: Telegram DisableCommands is true - "
                 "cookie replies are disabled; enable bot commands or use the other captcha sources"
             )
         try:

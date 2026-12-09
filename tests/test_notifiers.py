@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import platform
+from datetime import datetime
 from queue import Queue
 from time import sleep
 from unittest.mock import AsyncMock, MagicMock
@@ -9,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 import responses
 from pytest_mock.plugin import MockerFixture
-from telegram import InlineKeyboardMarkup
+from telegram import Chat, InlineKeyboardMarkup, Message, Update
 from telegram.error import TimedOut
 
 from tgtg_scanner.captcha import CaptchaChallengeAlert, CaptchaExchange, CaptchaStatusAck
@@ -711,6 +712,15 @@ def test_send_captcha_alert_ignored_when_disabled():
     assert telegram.queue.empty()
 
 
+def test_send_captcha_status_ack_ignored_when_disabled():
+    telegram = _captcha_telegram()
+    telegram.enabled = False
+
+    telegram.send_captcha_status_ack("Datadome recovered - scanning resumes")
+
+    assert telegram.queue.empty()
+
+
 def test_captcha_tracking_records_each_chat_message_id():
     telegram = _captcha_telegram()
     telegram.chat_ids = ["1", "2"]
@@ -866,9 +876,15 @@ def test_captcha_reply_edited_message_queued():
 
 def test_error_handler_does_not_log_update_content(caplog):
     telegram = object.__new__(Telegram)
-    update = MagicMock()
-    update.update_id = 42
-    update.message.text = "s3cretcookie"
+    update = Update(
+        update_id=42,
+        message=Message(
+            message_id=1,
+            date=datetime.now(),
+            chat=Chat(id=123456, type="private"),
+            text="s3cretcookie",
+        ),
+    )
     context = MagicMock()
     context.error = Exception("boom")
 

@@ -317,3 +317,13 @@ def test_captcha_payload_defaults():
     assert ack.button_url is None
     alert = CaptchaChallengeAlert(CAPTCHA_URL)
     assert alert.url == CAPTCHA_URL
+
+
+def test_exchange_multiple_cookies_fifo_order():
+    exchange = CaptchaExchange()
+    exchange.offer_cookie("first")
+    exchange.offer_cookie("second")
+
+    assert exchange.take_cookie() == "first"
+    assert exchange.take_cookie() == "second"
+    assert exchange.take_cookie() is None
