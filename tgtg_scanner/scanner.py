@@ -259,6 +259,17 @@ class Scanner:
             return 8.0 + 4.0 * random.random()
         return self.config.sleep_time * (0.9 + 0.2 * random.random())
 
+    def _sleep_interruptible(self, sleep_time: float, activity: Activity) -> None:
+        """Sleep in ~1s steps, waking early when a pasted datadome cookie is waiting."""
+        steps = max(int(sleep_time), 1)
+        for _ in range(steps):
+            if self.captcha_exchange.has_pending_cookie():
+                log.debug("Waking early - datadome cookie reply pending")
+                break
+            activity.next()
+            sleep(sleep_time / steps)
+            activity.flush()
+
     def _run_job(self) -> None:
         """Run one cycle: captcha recovery while blocked, otherwise fast or normal job."""
         if self.tgtg_client.captcha is not None:
@@ -569,11 +580,7 @@ class Scanner:
                     except Exception:
                         log.warning("Failed to compute next sleep time - using default")
                         sleep_time = self.config.sleep_time * (0.9 + 0.2 * random.random())
-                    steps = max(int(sleep_time), 1)
-                    for _ in range(steps):
-                        activity.next()
-                        sleep(sleep_time / steps)
-                        activity.flush()
+                    self._sleep_interruptible(sleep_time, activity)
             elif running:
                 log.info("Scanner disabled by cron schedule.")
                 running = False

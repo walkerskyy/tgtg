@@ -11,7 +11,7 @@ from tgtg_scanner.models import Config, Item
 from tgtg_scanner.models.reservations import USER_BLOCKED, Reservation
 from tgtg_scanner.models.schedule import Schedule
 from tgtg_scanner.notifiers.telegram import Telegram
-from tgtg_scanner.scanner import Scanner
+from tgtg_scanner.scanner import Activity, Scanner
 from tgtg_scanner.tgtg_client import extract_datadome
 
 
@@ -1060,3 +1060,21 @@ def test_recover_captcha_browser_rejection_does_not_ack_chat(scanner: Scanner, m
     telegram.send_captcha_status_ack.assert_not_called()
     assert scanner.tgtg_client.captcha is not None
     assert extract_datadome(scanner.tgtg_client) == "oldcookie"
+
+
+def test_sleep_interruptible_wakes_on_pending_cookie(scanner: Scanner, mocker: MockerFixture):
+    mock_sleep = mocker.patch("tgtg_scanner.scanner.sleep")
+    scanner.captcha_exchange.offer_cookie("cookie")
+
+    scanner._sleep_interruptible(30, Activity(False))
+
+    mock_sleep.assert_not_called()
+
+
+def test_sleep_interruptible_sleeps_full_duration_without_cookie(scanner: Scanner, mocker: MockerFixture):
+    mock_sleep = mocker.patch("tgtg_scanner.scanner.sleep")
+
+    scanner._sleep_interruptible(30, Activity(False))
+
+    assert mock_sleep.call_count == 30
+    mock_sleep.assert_called_with(1.0)
