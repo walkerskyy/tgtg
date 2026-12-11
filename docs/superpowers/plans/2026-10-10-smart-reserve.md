@@ -577,40 +577,41 @@ class Reservation:
 Replace `_load` body's parsing with helper-based parsing (replace the whole `_load` method):
 
 ```python
-    def _load(self) -> None:
-        if not self._persist_path or not self._persist_path.is_file():
-            return
-        try:
-            with self._persist_path.open("r", encoding="utf-8") as f:
-                data = json.load(f)
-            if not isinstance(data, (list, dict)):
-                raise ValueError(f"expected list or object, got {type(data).__name__}")
-            if isinstance(data, list):
-                entries, orders = data, []
-            else:
-                entries, orders = data.get("reservation_query", []), data.get("active_orders", [])
-            self.reservation_query = [_reservation_from_dict(r) for r in entries]
-            self.active_orders = {o["id"]: _order_from_dict(o) for o in orders}
-            log.info(
-                "Loaded %d reservations + %d orders from %s",
-                len(self.reservation_query),
-                len(self.active_orders),
-                self._persist_path,
-            )
-        except (json.JSONDecodeError, OSError, ValueError, KeyError, TypeError) as err:
-            log.error("Failed to load reservations: %s", err)
-            self._quarantine()
+def _load(self) -> None:
+    if not self._persist_path or not self._persist_path.is_file():
+        return
+    try:
+        with self._persist_path.open("r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, (list, dict)):
+            raise ValueError(f"expected list or object, got {type(data).__name__}")
+        if isinstance(data, list):
+            entries, orders = data, []
+        else:
+            entries, orders = data.get("reservation_query", []), data.get("active_orders", [])
+        self.reservation_query = [_reservation_from_dict(r) for r in entries]
+        self.active_orders = {o["id"]: _order_from_dict(o) for o in orders}
+        log.info(
+            "Loaded %d reservations + %d orders from %s",
+            len(self.reservation_query),
+            len(self.active_orders),
+            self._persist_path,
+        )
+    except (json.JSONDecodeError, OSError, ValueError, KeyError, TypeError) as err:
+        log.error("Failed to load reservations: %s", err)
+        self._quarantine()
 
-    def _quarantine(self) -> None:
-        if self._persist_path and self._persist_path.is_file():
-            target = self._persist_path.with_name(f"{self._persist_path.name}.corrupt-{int(time.time())}")
-            try:
-                self._persist_path.rename(target)
-                log.warning("Quarantined corrupt reservations file to %s", target)
-            except OSError as err:
-                log.error("Failed to quarantine %s: %s", self._persist_path, err)
-        self.reservation_query = []
-        self.active_orders = {}
+
+def _quarantine(self) -> None:
+    if self._persist_path and self._persist_path.is_file():
+        target = self._persist_path.with_name(f"{self._persist_path.name}.corrupt-{int(time.time())}")
+        try:
+            self._persist_path.rename(target)
+            log.warning("Quarantined corrupt reservations file to %s", target)
+        except OSError as err:
+            log.error("Failed to quarantine %s: %s", self._persist_path, err)
+    self.reservation_query = []
+    self.active_orders = {}
 ```
 
 Add module-level parsers (after the dataclasses, before `RESERVATIONS_FILE`):
@@ -778,66 +779,67 @@ Expected: FAIL with `AttributeError: 'Reservations' object has no attribute 'pro
 In `tgtg_scanner/models/reservations.py`, **replace** the entire `update_active_orders` method with:
 
 ```python
-    def process_active_orders(self) -> list[Order]:
-        """Check every tracked order's status and report transitions.
+def process_active_orders(self) -> list[Order]:
+    """Check every tracked order's status and report transitions.
 
-        - CONFIRMED (paid): notify once, keep in ledger; prune when it leaves get_active().
-        - RESERVED past PAYMENT_DEADLINE: set UNPAID_WARNING and notify once.
-        - Any other state (CANCELED/EXPIRED/...): notify and remove.
+    - CONFIRMED (paid): notify once, keep in ledger; prune when it leaves get_active().
+    - RESERVED past PAYMENT_DEADLINE: set UNPAID_WARNING and notify once.
+    - Any other state (CANCELED/EXPIRED/...): notify and remove.
 
-        Returns:
-            list[Order]: orders that got an event this call (send these to notifiers).
-        """
-        changed = False
-        events: list[Order] = []
-        now = int(time.time())
-        for order_id, order in list(self.active_orders.items()):
-            try:
-                res = self.client.get_order_status(order_id)
-            except Exception as exc:
-                log.warning("Failed to get status for order %s: %s", order_id, exc)
-                continue
-            state = res.get("state", "")
-            if state == "CONFIRMED":
-                if order.status != "CONFIRMED":
-                    order.status = "CONFIRMED"
-                    changed = True
-                    events.append(order)
-                    log.info("Order %s CONFIRMED (purchased) for %s", order_id, order.display_name)
-            elif state == "RESERVED":
-                if order.status == "RESERVED" and order.created_at and now - order.created_at >= PAYMENT_DEADLINE:
-                    order.status = UNPAID_WARNING
-                    changed = True
-                    events.append(order)
-                    log.warning("Order %s still unpaid for %s - sending warning", order_id, order.display_name)
-            elif state:
-                log.info("Order %s entered terminal state %s for %s", order_id, state, order.display_name)
-                order.status = state
-                events.append(order)
-                del self.active_orders[order_id]
-                changed = True
-        if any(o.status == "CONFIRMED" for o in self.active_orders.values()):
-            if self._prune_collected_orders():
-                changed = True
-        if changed:
-            self._save()
-        return events
-
-    def _prune_collected_orders(self) -> bool:
-        """Drop CONFIRMED orders that no longer appear in get_active(). Returns True when changed."""
+    Returns:
+        list[Order]: orders that got an event this call (send these to notifiers).
+    """
+    changed = False
+    events: list[Order] = []
+    now = int(time.time())
+    for order_id, order in list(self.active_orders.items()):
         try:
-            active = self.client.get_active()
-            active_ids = {o.get("id") for o in active.get("orders", [])}
+            res = self.client.get_order_status(order_id)
         except Exception as exc:
-            log.warning("Failed to list active orders: %s", exc)
-            return False
-        pruned = False
-        for order_id in [oid for oid, o in self.active_orders.items() if o.status == "CONFIRMED"]:
-            if order_id not in active_ids:
-                log.info("Confirmed order %s no longer active - removing from ledger", order_id)
-                del self.active_orders[order_id]
-                pruned = True
-        return pruned
+            log.warning("Failed to get status for order %s: %s", order_id, exc)
+            continue
+        state = res.get("state", "")
+        if state == "CONFIRMED":
+            if order.status != "CONFIRMED":
+                order.status = "CONFIRMED"
+                changed = True
+                events.append(order)
+                log.info("Order %s CONFIRMED (purchased) for %s", order_id, order.display_name)
+        elif state == "RESERVED":
+            if order.status == "RESERVED" and order.created_at and now - order.created_at >= PAYMENT_DEADLINE:
+                order.status = UNPAID_WARNING
+                changed = True
+                events.append(order)
+                log.warning("Order %s still unpaid for %s - sending warning", order_id, order.display_name)
+        elif state:
+            log.info("Order %s entered terminal state %s for %s", order_id, state, order.display_name)
+            order.status = state
+            events.append(order)
+            del self.active_orders[order_id]
+            changed = True
+    if any(o.status == "CONFIRMED" for o in self.active_orders.values()):
+        if self._prune_collected_orders():
+            changed = True
+    if changed:
+        self._save()
+    return events
+
+
+def _prune_collected_orders(self) -> bool:
+    """Drop CONFIRMED orders that no longer appear in get_active(). Returns True when changed."""
+    try:
+        active = self.client.get_active()
+        active_ids = {o.get("id") for o in active.get("orders", [])}
+    except Exception as exc:
+        log.warning("Failed to list active orders: %s", exc)
+        return False
+    pruned = False
+    for order_id in [oid for oid, o in self.active_orders.items() if o.status == "CONFIRMED"]:
+        if order_id not in active_ids:
+            log.info("Confirmed order %s no longer active - removing from ledger", order_id)
+            del self.active_orders[order_id]
+            pruned = True
+    return pruned
 ```
 
 Also update `make_orders` to respect the schedule — inside the loop, after `item = state.get(...)`, change the condition block to:
@@ -1115,37 +1117,40 @@ In `__init__`, after `self.reservations = Reservations(...)` (line ~66):
 **Replace** `_job` entirely (extract shared item processing so Task 8 can reuse it):
 
 ```python
-    def _job(self) -> None:
-        """Job iterates over all monitored items."""
-        if self.notifiers is None:
-            raise RuntimeError("Notifiers not initialized!")
+def _job(self) -> None:
+    """Job iterates over all monitored items."""
+    if self.notifiers is None:
+        raise RuntimeError("Notifiers not initialized!")
 
-        self._process_items(self._load_items())
+    self._process_items(self._load_items())
 
-        amounts = {item_id: item.items_available for item_id, item in self.monitor.state.items()}
-        log.debug("new State: %s", amounts)
-        self.reservations.make_orders(self.monitor.state, self.notifiers.send)
+    amounts = {item_id: item.items_available for item_id, item in self.monitor.state.items()}
+    log.debug("new State: %s", amounts)
+    self.reservations.make_orders(self.monitor.state, self.notifiers.send)
 
-        if not self.monitor.state:
-            log.warning("No items in observation! Did you add any favorites?")
+    if not self.monitor.state:
+        log.warning("No items in observation! Did you add any favorites?")
 
-        self._process_order_events()
-        self._save_tokens()
+    self._process_order_events()
+    self._save_tokens()
 
-    def _process_items(self, items: list[Item]) -> None:
-        """Observe items, attempt reservations on transitions, send notifications."""
-        for item in items:
-            if self.monitor.observe(item):
-                if self.reservations.is_queued(item.item_id):
-                    self.drop_history.record(item.item_id)
-                self._attempt_reservation(item)
-                if item.reservation_status == "reserved":
-                    self.reservations.remove(item.item_id)
-                    if self.notifiers:
-                        self.notifiers.send(ReservationObj(item.item_id, item.reservation_amount or 1, item.display_name, status="reserved"))
-                self._send_messages(item)
-                self.metrics.send_notifications.labels(item.item_id, item.display_name).inc()
-            self.metrics.update(item)
+
+def _process_items(self, items: list[Item]) -> None:
+    """Observe items, attempt reservations on transitions, send notifications."""
+    for item in items:
+        if self.monitor.observe(item):
+            if self.reservations.is_queued(item.item_id):
+                self.drop_history.record(item.item_id)
+            self._attempt_reservation(item)
+            if item.reservation_status == "reserved":
+                self.reservations.remove(item.item_id)
+                if self.notifiers:
+                    self.notifiers.send(
+                        ReservationObj(item.item_id, item.reservation_amount or 1, item.display_name, status="reserved")
+                    )
+            self._send_messages(item)
+            self.metrics.send_notifications.labels(item.item_id, item.display_name).inc()
+        self.metrics.update(item)
 ```
 
 Note: the `ReservationObj(...)` construction now passes `status="reserved"` — requires Task 3's `status` field on `Reservation` (done).
@@ -1212,14 +1217,15 @@ Expected: FAIL with `AttributeError: ... no attribute '_process_order_events'`
 In `tgtg_scanner/scanner.py`, add (after `_process_items`):
 
 ```python
-    def _process_order_events(self) -> None:
-        """Poll tracked orders and notify on purchase/unpaid/terminal events."""
-        for order in self.reservations.process_active_orders():
-            self._notify_order_event(order)
+def _process_order_events(self) -> None:
+    """Poll tracked orders and notify on purchase/unpaid/terminal events."""
+    for order in self.reservations.process_active_orders():
+        self._notify_order_event(order)
 
-    def _notify_order_event(self, order) -> None:
-        if self.notifiers:
-            self.notifiers.send(ReservationObj(order.item_id, order.amount, order.display_name, status=order.status))
+
+def _notify_order_event(self, order) -> None:
+    if self.notifiers:
+        self.notifiers.send(ReservationObj(order.item_id, order.amount, order.display_name, status=order.status))
 ```
 
 (Import `Order` only if you prefer annotating `order: Order`; otherwise leave untyped — ruff config does not require annotations.)
@@ -1337,43 +1343,45 @@ In `__init__`, after `self.drop_history = ...`:
 Add methods (place after `_process_order_events`):
 
 ```python
-    def _fast_mode_active(self) -> bool:
-        """True when a queued item is in a predicted drop window or an unpaid order is pending."""
-        now = datetime.now()
-        for reservation in self.reservations.reservation_query:
-            if self.drop_history.in_predicted_window(reservation.item_id, now):
-                return True
-        for order in self.reservations.active_orders.values():
-            if order.status in ("RESERVED", UNPAID_WARNING):
-                return True
-        return False
+def _fast_mode_active(self) -> bool:
+    """True when a queued item is in a predicted drop window or an unpaid order is pending."""
+    now = datetime.now()
+    for reservation in self.reservations.reservation_query:
+        if self.drop_history.in_predicted_window(reservation.item_id, now):
+            return True
+    for order in self.reservations.active_orders.values():
+        if order.status in ("RESERVED", UNPAID_WARNING):
+            return True
+    return False
 
-    def _next_sleep_time(self) -> float:
-        if self.config.reservation.fast_poll and self._fast_mode_active():
-            return 8.0 + 4.0 * random()
-        return self.config.sleep_time * (0.9 + 0.2 * random())
 
-    def _fast_job(self) -> None:
-        """Reduced cycle while fast mode is active."""
-        if self.notifiers is None:
-            raise RuntimeError("Notifiers not initialized!")
+def _next_sleep_time(self) -> float:
+    if self.config.reservation.fast_poll and self._fast_mode_active():
+        return 8.0 + 4.0 * random()
+    return self.config.sleep_time * (0.9 + 0.2 * random())
+
+
+def _fast_job(self) -> None:
+    """Reduced cycle while fast mode is active."""
+    if self.notifiers is None:
+        raise RuntimeError("Notifiers not initialized!")
+    try:
+        items = [self._item_from_api(data) for data in self.tgtg_client.get_favorites()]
+    except TgtgAPIError as err:
+        log.error(err)
+        items = []
+    favorite_ids = {item.item_id for item in items}
+    non_favorites = sorted(r.item_id for r in self.reservations.reservation_query if r.item_id not in favorite_ids)
+    if non_favorites:
+        item_id = non_favorites[self._rr_index % len(non_favorites)]
+        self._rr_index += 1
         try:
-            items = [self._item_from_api(data) for data in self.tgtg_client.get_favorites()]
+            items.append(self._item_from_api(self.tgtg_client.get_item(item_id)))
         except TgtgAPIError as err:
             log.error(err)
-            items = []
-        favorite_ids = {item.item_id for item in items}
-        non_favorites = sorted(r.item_id for r in self.reservations.reservation_query if r.item_id not in favorite_ids)
-        if non_favorites:
-            item_id = non_favorites[self._rr_index % len(non_favorites)]
-            self._rr_index += 1
-            try:
-                items.append(self._item_from_api(self.tgtg_client.get_item(item_id)))
-            except TgtgAPIError as err:
-                log.error(err)
-        self._process_items(items)
-        self._process_order_events()
-        self._save_tokens()
+    self._process_items(items)
+    self._process_order_events()
+    self._save_tokens()
 ```
 
 In `run()`, replace the job dispatch and sleep computation. Replace:

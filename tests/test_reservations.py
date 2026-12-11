@@ -166,6 +166,8 @@ def test_order_without_id_is_not_confirmed(reservations: Reservations, test_item
     assert len(reservations.reservation_query) == 1
     assert reservations.active_orders == {}
     callback.assert_not_called()
+
+
 def test_cancel_all_orders_skips_confirmed(reservations: Reservations):
     reservations.active_orders["paid"] = Order("paid", "1", 1, "Paid", status="CONFIRMED", created_at=int(time.time()))
     reservations.active_orders["unpaid"] = Order("unpaid", "2", 1, "Unpaid", status="RESERVED", created_at=int(time.time()))

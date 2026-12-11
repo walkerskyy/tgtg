@@ -1107,3 +1107,51 @@ def test_sleep_interruptible_wakes_mid_sleep_when_cookie_arrives(scanner: Scanne
 
     assert offered["done"] is True
     assert mock_sleep.call_count == 3
+
+
+def test_empty_test_item_does_not_crash(scanner: Scanner, mocker: MockerFixture):
+    mocker.patch.object(scanner.tgtg_client, "get_favorites", return_value=[])
+    mocker.patch.object(scanner.tgtg_client, "get_items", return_value=[])
+
+    assert scanner._get_test_item() is None
+
+
+def test_test_item_uses_configured_ids(scanner: Scanner, tgtg_item: dict, mocker: MockerFixture):
+    scanner.item_ids = {tgtg_item["item"]["item_id"]}
+    mocker.patch.object(scanner.tgtg_client, "get_item", return_value=tgtg_item)
+    mocker.patch.object(scanner.tgtg_client, "get_favorites", return_value=[])
+    get_items = mocker.patch.object(scanner.tgtg_client, "get_items")
+
+    item = scanner._get_test_item()
+
+    assert item is not None
+    assert item.item_id == tgtg_item["item"]["item_id"]
+    get_items.assert_not_called()
+
+
+def test_load_items_deduplicates_favorites(scanner: Scanner, tgtg_item: dict, mocker: MockerFixture):
+    scanner.item_ids = {tgtg_item["item"]["item_id"]}
+    get_item = mocker.patch.object(scanner.tgtg_client, "get_item", return_value=tgtg_item)
+    mocker.patch.object(scanner.tgtg_client, "get_favorites", return_value=[tgtg_item])
+
+    items = scanner._load_items()
+
+    assert len(items) == 1
+    assert isinstance(items[0], Item)
+    get_item.assert_not_called()
+
+
+def test_run_continues_without_test_items(scanner: Scanner, mocker: MockerFixture):
+    mocker.patch.object(scanner.tgtg_client, "get_favorites", return_value=[])
+    mocker.patch.object(scanner.tgtg_client, "get_items", return_value=[])
+    mocker.patch.object(scanner, "_save_tokens")
+    notifiers = mocker.patch("tgtg_scanner.scanner.Notifiers").return_value
+    notifiers.notifier_count = 1
+    job = mocker.patch.object(scanner, "_job")
+    mocker.patch("tgtg_scanner.scanner.sleep", side_effect=KeyboardInterrupt)
+
+    with pytest.raises(KeyboardInterrupt):
+        scanner.run()
+
+    job.assert_called_once()
+    notifiers.send.assert_not_called()

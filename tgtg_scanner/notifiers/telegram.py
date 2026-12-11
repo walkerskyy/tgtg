@@ -56,16 +56,12 @@ log = logging.getLogger("tgtg")
 def _private(func):
     @wraps(func)
     async def wrapper(self: Telegram, update: Update, context: CallbackContext) -> None:
-        message = update.effective_message
-        if message is None:
-            log.warning("Update %s caused error: no effective message", update.update_id)
-            return
         if not self._is_my_chat(update):
             log.warning(
                 "Unauthorized access to %s from chat id %s and user id %s",
                 func.__name__,
-                message.chat.id,
-                message.from_user.id if message.from_user else "unknown",
+                update.effective_chat.id if update.effective_chat else None,
+                update.effective_user.id if update.effective_user else None,
             )
             return
         return await func(self, update, context)
@@ -376,8 +372,7 @@ class Telegram(Notifier):
         await self._send_message(message, None, reply_markup, track_replies=track)
 
     def _is_my_chat(self, update: Update) -> bool:
-        message = update.effective_message
-        return message is not None and str(message.chat.id) in self.chat_ids
+        return update.effective_chat is not None and str(update.effective_chat.id) in self.chat_ids
 
     async def _get_id(self, update: Update, _) -> None:
         if update.message is None:
@@ -606,6 +601,7 @@ class Telegram(Notifier):
         log.debug("Received datadome cookie from Telegram reply")
         await message.reply_text("Checking the datadome cookie...")
 
+    @_private
     async def _callback_query_handler(self, update: Update, _) -> None:
         if update.callback_query is None:
             return
@@ -643,7 +639,7 @@ class Telegram(Notifier):
 
     async def _error(self, update: object, context: CallbackContext) -> None:
         """Log Errors caused by Updates."""
-        log.warning('Update "%s" caused error "%s"', update.update_id, context.error)
+        log.warning('Update "%s" caused error "%s"', getattr(update, "update_id", None), context.error)
 
     async def _get_chat_id(self) -> None:
         r"""Initializes an interaction with the user

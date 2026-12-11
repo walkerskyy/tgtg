@@ -864,6 +864,7 @@ def test_captcha_reply_edited_message_queued():
     update.edited_message.reply_to_message.from_user.id = 777
     # MagicMock does not emulate PTB's Update.effective_message property (message or edited_message)
     update.effective_message = update.edited_message
+    update.effective_chat = update.edited_message.chat
     update.update_id = 42
 
     asyncio.run(telegram._captcha_reply_handler(update, context))
